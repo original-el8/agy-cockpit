@@ -55,6 +55,16 @@ On laptops without NVIDIA GPUs, Line 3 places a right-aligned battery gauge pill
 
 ## Installation
 
+### Quick Install (Prebuilt Binary)
+
+Downloads the prebuilt release binary for `linux-x86_64`, `linux-aarch64`, or `macos-aarch64` with SHA-256 verification, installs `~/.local/bin/agy-cockpit` and `~/.tmux.conf` (backing up any existing `~/.tmux.conf`), and syncs any active `tmux` session:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/original-el8/agy-cockpit/main/install.sh | sh -s -- --theme cyberpunk
+```
+
+### Build from Source
+
 Requires a Rust toolchain (`rustc` + `cargo`) on Linux (`aarch64` or `x86_64`) or macOS:
 
 ```bash
@@ -64,8 +74,10 @@ cd agy-cockpit
 ```
 
 Installer flags:
-- `--statusline-only` — build and install `~/.local/bin/agy-cockpit` only
+- `--statusline-only` — install `~/.local/bin/agy-cockpit` only
 - `--tmux-only` — install `~/.tmux.conf` only
+- `--from-source` — force building from source with `cargo`
+- `--version <tag>` — install a specific GitHub Release tag (`latest` default)
 - `--theme <name>` — set the initial theme
 - `--caps <round|block>` — set the pill endcap style
 - `--battery <auto|on|off>` — configure laptop battery display (`auto` default)

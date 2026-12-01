@@ -421,6 +421,7 @@ fn pid_alive(pid: i64) -> bool {
 }
 
 fn ancestor_agent_pid() -> i64 {
+    #[allow(unused_mut)]
     let mut pid = unsafe { libc::getppid() } as i64;
     #[cfg(target_os = "linux")]
     {
