@@ -724,8 +724,22 @@ def _ancestor_agent_pid() -> int:
     return pid
 
 
+def _set_tmux_window_busy(pane_id: str, busy: bool) -> None:
+    """Set or clear the per-window @agy_busy user option for pane_id's tmux window."""
+    if not pane_id or not pane_id.startswith("%") or not os.environ.get("TMUX"):
+        return
+    if busy:
+        cmd = ["tmux", "set-option", "-wq", "-t", pane_id, "@agy_busy", "1"]
+    else:
+        cmd = ["tmux", "set-option", "-wuq", "-t", pane_id, "@agy_busy"]
+    try:
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.5)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def _record_agent_state(state: str, now: float) -> None:
-    """Record live agent state per tmux pane so tmux's top bar can tick during silent tool calls."""
+    """Record live agent state per tmux pane and mirror busy state onto its window tab."""
     if not os.environ.get("TMUX"):
         return
     pane_id = os.environ.get("TMUX_PANE") or "default"
@@ -760,8 +774,12 @@ def _record_agent_state(state: str, now: float) -> None:
             "updated_at": now,
             "ppid": _ancestor_agent_pid(),
         }
+        if not prev_active:
+            _set_tmux_window_busy(pane_id, True)
     else:
         panes.pop(pane_id, None)
+        if prev_active:
+            _set_tmux_window_busy(pane_id, False)
 
     # Prune exited agy processes or stale entries (> 30m)
     pruned: dict[str, Any] = {}
@@ -769,10 +787,11 @@ def _record_agent_state(state: str, now: float) -> None:
         if not isinstance(entry, dict):
             continue
         upd = entry.get("updated_at")
-        if not isinstance(upd, (int, float)) or (now - upd) > 1800:
-            continue
+        stale = not isinstance(upd, (int, float)) or (now - upd) > 1800
         ppid = entry.get("ppid")
-        if isinstance(ppid, int) and not _pid_alive(ppid):
+        dead = isinstance(ppid, int) and not _pid_alive(ppid)
+        if stale or dead:
+            _set_tmux_window_busy(k, False)
             continue
         pruned[k] = entry
 
@@ -797,7 +816,7 @@ def fmt_elapsed_compact(seconds: float) -> str:
 
 
 def render_tmux_activity_pill(current_pane: str = "", now: float | None = None) -> str:
-    """Render a live ticking tmux top-bar activity pill when any agy pane is active."""
+    """Render a live ticking tmux top-bar activity pill strictly for the focused pane."""
     if now is None:
         now = time.time()
     path = _agent_state_path()
@@ -811,36 +830,46 @@ def render_tmux_activity_pill(current_pane: str = "", now: float | None = None) 
     if not isinstance(panes, dict) or not panes:
         return ""
 
-    active_entries: list[tuple[str, dict[str, Any]]] = []
+    # Prune any dead/stale background panes so their window tab markers clear promptly
+    live_panes: dict[str, dict[str, Any]] = {}
+    changed = False
     for pid_key, entry in panes.items():
         if not isinstance(entry, dict):
+            changed = True
             continue
         st = str(entry.get("state") or "").lower()
-        if st not in ACTIVE_STATES:
-            continue
         upd = entry.get("updated_at")
-        if not isinstance(upd, (int, float)) or (now - upd) > 1800:
-            continue
         ppid = entry.get("ppid")
-        if isinstance(ppid, int) and not _pid_alive(ppid):
+        if (
+            st not in ACTIVE_STATES
+            or not isinstance(upd, (int, float))
+            or (now - upd) > 1800
+            or (isinstance(ppid, int) and not _pid_alive(ppid))
+        ):
+            _set_tmux_window_busy(pid_key, False)
+            changed = True
             continue
-        active_entries.append((pid_key, entry))
+        live_panes[pid_key] = entry
 
-    if not active_entries:
+    if changed:
+        try:
+            tmp = f"{path}.{os.getpid()}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"panes": live_panes}, f)
+            os.replace(tmp, path)
+        except OSError:
+            pass
+
+    if not current_pane or current_pane not in live_panes:
         return ""
 
-    # Prefer the currently focused tmux pane; otherwise pick the most recently updated active pane
-    chosen_key, chosen = max(
-        active_entries,
-        key=lambda kv: (kv[0] == current_pane, float(kv[1].get("updated_at") or 0.0)),
-    )
+    chosen = live_panes[current_pane]
 
     tkey = resolve_theme_name(include_settings=True)
     ckey = resolve_cap_style(include_settings=True)
     th = THEMES[tkey]
     cap_l, cap_r = CAP_STYLES[ckey]
     hero = rgb_hex(th["hero_bg"])
-    muted = rgb_hex(th["muted"])
     text = rgb_hex(th["text"])
 
     st = str(chosen.get("state") or "working").lower()
@@ -868,13 +897,11 @@ def render_tmux_activity_pill(current_pane: str = "", now: float | None = None) 
 
     since = float(chosen.get("since") or now)
     elapsed = fmt_elapsed_compact(now - since)
-    extra = f" #[fg={muted}]+{len(active_entries) - 1}" if len(active_entries) > 1 else ""
-    bg_mark = f" #[fg={muted}]bg" if (current_pane and chosen_key != current_pane) else ""
 
     return (
         f"#[fg={hero}]#[bg=default]{cap_l}"
         f"#[fg={accent}]#[bg={hero}]#[bold] {icon} {lbl} "
-        f"#[fg={text}]#[nobold]{elapsed}{bg_mark}{extra} "
+        f"#[fg={text}]#[nobold]{elapsed} "
         f"#[fg={hero}]#[bg=default]{cap_r} "
     )
 
@@ -948,7 +975,7 @@ def sync_tmux_theme(
 
     win_fmt = (
         f"#[fg={pill}]#[bg=default]{cap_l}"
-        f"#[fg={muted}]#[bg={pill}] #I "
+        f"#{{?@agy_busy,#[fg={primary}]#[bg={pill}]#[bold] ◆ #[nobold]#[fg={muted}]#I ,#[fg={muted}]#[bg={pill}] #I }}"
         f"#[fg={sub}]#[bg={pill}]#W{dir_cond}"
         f"#{{?window_zoomed_flag, #[fg={secondary}]⊕,}} "
         f"#[fg={pill}]#[bg=default]{cap_r}"

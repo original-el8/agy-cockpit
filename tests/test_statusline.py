@@ -201,12 +201,10 @@ class StatuslineTests(unittest.TestCase):
                 pill_same = sl.render_tmux_activity_pill(current_pane="%9", now=1014.0)
                 self.assertIn("TOOL", pill_same)
                 self.assertIn("14s", pill_same)
-                self.assertNotIn(" bg", pill_same)
 
+                # Unfocused panes do not show another pane's activity in their own top-right bar
                 pill_other = sl.render_tmux_activity_pill(current_pane="%2", now=1015.0)
-                self.assertIn("TOOL", pill_other)
-                self.assertIn("15s", pill_other)
-                self.assertIn("bg", pill_other)
+                self.assertEqual(pill_other, "")
 
                 sl._record_agent_state("idle", 1016.0)
                 self.assertEqual(sl.render_tmux_activity_pill(current_pane="%9", now=1017.0), "")
