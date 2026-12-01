@@ -12,6 +12,7 @@ Zero external Python dependencies: `statusline.py` uses only the Python 3 standa
   - **Line 3 (`╰─ … ─╯`) — Local silicon telemetry**: Left compound pill (`⬡ host  CPU · RAM · ↯ power`); right unified GPU pill (`libnvidia-ml.so.1` `nvmlDeviceGetMemoryInfo_v2`) where idle GPUs stay compact and active/loaded GPUs show VRAM gauges, temperatures, and live compute arrows.
 - **`tmux.conf`**: Top-positioned floating Powerline pill bar (`status-position top`) matched to the active `agy` theme:
   - Live mode-aware session pill (`◈ <session>`, `▸ PREFIX`, `◈ COPY`, `↯ SYNC`).
+  - Live 1-second `agy` activity & elapsed-time pill (`⣻ TOOL 14s` / `⠋ WORK 8s`) in the right top bar that keeps spinning and counting even during silent in-flight tool calls (and marks background `agy` tabs with `bg`), vanishing automatically when `agy` returns to `READY`.
   - Window pills with automatic directory disambiguation for `agy`/`bash`/`zsh` tabs (`0 agy·project`) and zoom markers (`⊕`).
   - Trackpad/mouse quality-of-life bindings: smooth 2-line scrollback scrolling, Option/Alt + scroll force-scrollback inside TUIs, non-jumping OSC 52 drag-to-copy, clickable window pills, top-bar scroll window cycling, session-pill tree picker, and double-click empty bar for a new window.
   - Interactive theme switcher (`Prefix + T`) updating both `tmux` and `agy` simultaneously, plus an optional `Prefix + g` floating popup binding for [corona](https://github.com/original-el8/corona).

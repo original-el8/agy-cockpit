@@ -685,6 +685,200 @@ TMUX_THEME_ACCENTS: dict[str, tuple[str, str, str]] = {
 }
 
 
+def _agent_state_path() -> str:
+    base = os.path.join(_config_dir(), "cache")
+    if os.path.isdir(base) and os.access(base, os.W_OK):
+        return os.path.join(base, "statusline_agent_state.json")
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    return f"/tmp/agy_statusline_agent_state_{uid}.json"
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 1:
+        return False
+    return os.path.exists(f"/proc/{pid}")
+
+
+def _ancestor_agent_pid() -> int:
+    """Walk up past short-lived `sh -c` wrappers to find the persistent parent agent PID."""
+    pid = os.getppid()
+    for _ in range(4):
+        if pid <= 1:
+            break
+        try:
+            with open(f"/proc/{pid}/comm", "r", encoding="utf-8") as f:
+                comm = f.readline().strip().lower()
+            if comm not in ("sh", "bash", "dash", "zsh"):
+                return pid
+            with open(f"/proc/{pid}/stat", "r", encoding="utf-8") as f:
+                stat = f.readline()
+            rparen = stat.rfind(")")
+            if rparen < 0:
+                break
+            fields = stat[rparen + 2 :].split()
+            if len(fields) < 2:
+                break
+            pid = int(fields[1])
+        except (OSError, ValueError):
+            break
+    return pid
+
+
+def _record_agent_state(state: str, now: float) -> None:
+    """Record live agent state per tmux pane so tmux's top bar can tick during silent tool calls."""
+    if not os.environ.get("TMUX"):
+        return
+    pane_id = os.environ.get("TMUX_PANE") or "default"
+    s = (state or "idle").lower()
+    path = _agent_state_path()
+
+    store: dict[str, Any] = {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            loaded = json.load(f)
+        if isinstance(loaded, dict):
+            store = loaded
+    except (OSError, json.JSONDecodeError):
+        store = {}
+
+    panes = store.get("panes")
+    if not isinstance(panes, dict):
+        panes = {}
+
+    prev = panes.get(pane_id) if isinstance(panes.get(pane_id), dict) else {}
+    prev_state = str(prev.get("state") or "idle").lower()
+    prev_active = prev_state in ACTIVE_STATES
+    cur_active = s in ACTIVE_STATES
+
+    if cur_active:
+        since = float(prev.get("since")) if (prev_active and isinstance(prev.get("since"), (int, float))) else now
+        state_since = float(prev.get("state_since")) if (prev_state == s and isinstance(prev.get("state_since"), (int, float))) else now
+        panes[pane_id] = {
+            "state": s,
+            "since": since,
+            "state_since": state_since,
+            "updated_at": now,
+            "ppid": _ancestor_agent_pid(),
+        }
+    else:
+        panes.pop(pane_id, None)
+
+    # Prune exited agy processes or stale entries (> 30m)
+    pruned: dict[str, Any] = {}
+    for k, entry in panes.items():
+        if not isinstance(entry, dict):
+            continue
+        upd = entry.get("updated_at")
+        if not isinstance(upd, (int, float)) or (now - upd) > 1800:
+            continue
+        ppid = entry.get("ppid")
+        if isinstance(ppid, int) and not _pid_alive(ppid):
+            continue
+        pruned[k] = entry
+
+    try:
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"panes": pruned}, f)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def fmt_elapsed_compact(seconds: float) -> str:
+    s = int(max(0, seconds))
+    if s < 60:
+        return f"{s}s"
+    m, rem = divmod(s, 60)
+    if m < 60:
+        return f"{m}m{rem:02d}s"
+    h, m = divmod(m, 60)
+    return f"{h}h{m:02d}m"
+
+
+def render_tmux_activity_pill(current_pane: str = "", now: float | None = None) -> str:
+    """Render a live ticking tmux top-bar activity pill when any agy pane is active."""
+    if now is None:
+        now = time.time()
+    path = _agent_state_path()
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            store = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return ""
+
+    panes = store.get("panes") if isinstance(store, dict) else None
+    if not isinstance(panes, dict) or not panes:
+        return ""
+
+    active_entries: list[tuple[str, dict[str, Any]]] = []
+    for pid_key, entry in panes.items():
+        if not isinstance(entry, dict):
+            continue
+        st = str(entry.get("state") or "").lower()
+        if st not in ACTIVE_STATES:
+            continue
+        upd = entry.get("updated_at")
+        if not isinstance(upd, (int, float)) or (now - upd) > 1800:
+            continue
+        ppid = entry.get("ppid")
+        if isinstance(ppid, int) and not _pid_alive(ppid):
+            continue
+        active_entries.append((pid_key, entry))
+
+    if not active_entries:
+        return ""
+
+    # Prefer the currently focused tmux pane; otherwise pick the most recently updated active pane
+    chosen_key, chosen = max(
+        active_entries,
+        key=lambda kv: (kv[0] == current_pane, float(kv[1].get("updated_at") or 0.0)),
+    )
+
+    tkey = resolve_theme_name(include_settings=True)
+    ckey = resolve_cap_style(include_settings=True)
+    th = THEMES[tkey]
+    cap_l, cap_r = CAP_STYLES[ckey]
+    hero = rgb_hex(th["hero_bg"])
+    muted = rgb_hex(th["muted"])
+    text = rgb_hex(th["text"])
+
+    st = str(chosen.get("state") or "working").lower()
+    step = int(now)  # Advances cleanly on every 1-second tmux status-interval tick
+    if st == "tool_use":
+        icon = SPIN_TOOL[step % len(SPIN_TOOL)]
+        lbl = "TOOL"
+        accent = rgb_hex(th["violet"])
+    elif st == "thinking":
+        icon = SPIN_THINK[step % len(SPIN_THINK)]
+        lbl = "THINK"
+        accent = rgb_hex(th["amber"])
+    elif st == "reviewing":
+        icon = SPIN_REVIEW[step % len(SPIN_REVIEW)]
+        lbl = "REVIEW"
+        accent = rgb_hex(th["amber"])
+    elif st in ("authenticating", "initializing"):
+        icon = SPIN_INIT[step % len(SPIN_INIT)]
+        lbl = "AUTH" if st == "authenticating" else "INIT"
+        accent = rgb_hex(th["cyan"])
+    else:
+        icon = SPIN_WORK[step % len(SPIN_WORK)]
+        lbl = "WORK"
+        accent = rgb_hex(th["aqua"])
+
+    since = float(chosen.get("since") or now)
+    elapsed = fmt_elapsed_compact(now - since)
+    extra = f" #[fg={muted}]+{len(active_entries) - 1}" if len(active_entries) > 1 else ""
+    bg_mark = f" #[fg={muted}]bg" if (current_pane and chosen_key != current_pane) else ""
+
+    return (
+        f"#[fg={hero}]#[bg=default]{cap_l}"
+        f"#[fg={accent}]#[bg={hero}]#[bold] {icon} {lbl} "
+        f"#[fg={text}]#[nobold]{elapsed}{bg_mark}{extra} "
+        f"#[fg={hero}]#[bg=default]{cap_r} "
+    )
+
+
 def _tmux_sync_state_path() -> str:
     base = os.path.join(_config_dir(), "cache")
     if os.path.isdir(base) and os.access(base, os.W_OK):
@@ -769,11 +963,13 @@ def sync_tmux_theme(
     )
 
     status_right = (
+        f"#(~/.gemini/antigravity-cli/statusline.py --tmux-activity #{{pane_id}})"
         f"#[fg={pill}]#[bg=default]{cap_l}#[fg={primary}]#[bg={pill}]#[bold] ⬡ #[fg={secondary}]#h #[nobold]#[fg={pill}]#[bg=default]{cap_r} "
         f"#[fg={hero}]#[bg=default]{cap_l}#[fg={muted}]#[bg={hero}] %a #[fg={text}]#[bold]%H:%M #[nobold]#[fg={hero}]#[bg=default]{cap_r}"
     )
 
     settings: list[tuple[str, str]] = [
+        ("status-interval", "1"),
         ("status-style", f"bg=default,fg={sub}"),
         ("status-left", status_left),
         ("window-status-format", win_fmt),
@@ -1891,10 +2087,10 @@ def render_state_inner(state: str, now: float, compact: bool = False, min_head_w
         return pad_ansi_right(f"{fg(col)}{BOLD}{icon}{RESET} {lbl}", min_head_w)
     if s == "tool_use":
         icon = SPIN_TOOL[step % len(SPIN_TOOL)]
-        col = lerp_rgb(C_VIOLET, C_SPECULAR, 0.25 + 0.55 * pulse)
+        col = lerp_rgb(C_VIOLET, C_SPECULAR, 0.35 + 0.55 * pulse)
         if compact:
             return f"{fg(col)}{BOLD}{icon}{RESET}"
-        lbl = animated_gradient_text("TOOL", (C_VIOLET, C_CYAN, C_AQUA), now, speed=0.65, glint=True)
+        lbl = animated_gradient_text("TOOL", (C_VIOLET, C_AMBER, C_AQUA), now, speed=0.65, glint=True)
         return pad_ansi_right(f"{fg(col)}{BOLD}{icon}{RESET} {lbl}", min_head_w)
     if s == "reviewing":
         icon = SPIN_REVIEW[step % len(SPIN_REVIEW)]
@@ -2289,6 +2485,7 @@ def render_statusline(
     resolved_theme = apply_theme(theme, caps=caps, honor_explicit=honor_explicit)
     if auto_sync_tmux:
         sync_tmux_theme(resolved_theme, CAPS_NAME, force=False)
+        _record_agent_state(str(data.get("agent_state") or "idle"), now if now is not None else time.time())
 
     if now is None:
         now = time.time()
@@ -2600,6 +2797,12 @@ def main() -> None:
 
     if "--themes" in args or "--list-themes" in args:
         _print_themes(caps=caps_arg)
+        return
+
+    if "--tmux-activity" in args:
+        idx = args.index("--tmux-activity")
+        cur_pane = args[idx + 1] if (idx + 1 < len(args) and not args[idx + 1].startswith("-")) else ""
+        sys.stdout.write(render_tmux_activity_pill(current_pane=cur_pane))
         return
 
     if "--sync-tmux" in args:

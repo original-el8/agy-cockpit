@@ -185,6 +185,38 @@ class StatuslineTests(unittest.TestCase):
             chevron_cols.add(cols_found)
         self.assertEqual(len(chevron_cols), 1, f"Pill widths shifted across states: {chevron_cols}")
 
+    def test_tmux_activity_pill_renders_active_and_clears_on_idle(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            old_cfg = os.environ.get("AGY_CONFIG_DIR")
+            old_tmux = os.environ.get("TMUX")
+            old_pane = os.environ.get("TMUX_PANE")
+            os.makedirs(os.path.join(tmpdir, "cache"), exist_ok=True)
+            os.environ["AGY_CONFIG_DIR"] = tmpdir
+            os.environ["TMUX"] = "/tmp/tmux-test,1,0"
+            os.environ["TMUX_PANE"] = "%9"
+            try:
+                sl._record_agent_state("tool_use", 1000.0)
+                pill_same = sl.render_tmux_activity_pill(current_pane="%9", now=1014.0)
+                self.assertIn("TOOL", pill_same)
+                self.assertIn("14s", pill_same)
+                self.assertNotIn(" bg", pill_same)
+
+                pill_other = sl.render_tmux_activity_pill(current_pane="%2", now=1015.0)
+                self.assertIn("TOOL", pill_other)
+                self.assertIn("15s", pill_other)
+                self.assertIn("bg", pill_other)
+
+                sl._record_agent_state("idle", 1016.0)
+                self.assertEqual(sl.render_tmux_activity_pill(current_pane="%9", now=1017.0), "")
+            finally:
+                for k, v in (("AGY_CONFIG_DIR", old_cfg), ("TMUX", old_tmux), ("TMUX_PANE", old_pane)):
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+
     def test_find_gemini_buckets_excludes_other_vendors(self) -> None:
         quota = {
             "claude-5h": {"remaining_fraction": 0.1, "reset_in_seconds": 3600},
