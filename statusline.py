@@ -1034,6 +1034,14 @@ def render_arrow_stream(state: str, now: float, count: int = 3) -> str:
     return "".join(out)
 
 
+def pad_ansi_right(text: str, width: int) -> str:
+    """Right-pad an ANSI-styled string with spaces to at least `width` visible columns."""
+    v = visible_len(text)
+    if v >= width:
+        return text
+    return text + (" " * (width - v))
+
+
 def render_gemini_pill(
     brand_text: str,
     state: str,
@@ -1041,8 +1049,9 @@ def render_gemini_pill(
     tier: str | None = None,
     compact: bool = False,
     tight: bool = False,
+    min_head_w: int = 0,
 ) -> str:
-    """Render Line 1's left split-pill:  ✦ GEMINI ▸››  TIER ."""
+    """Render Line 1's left split-pill:  ✦ GEMINI  TIER  (fixed width across all states)."""
     s = (state or "idle").lower()
     is_active = s in ACTIVE_STATES or s == "error"
 
@@ -1052,7 +1061,7 @@ def render_gemini_pill(
         tier_tail = f"{fg(t_col)}{BOLD}{tier.strip().upper()}{RESET}"
 
     if not is_active:
-        head = gradient_text(brand_text, GEMINI_STOPS, bold=True)
+        head = pad_ansi_right(gradient_text(brand_text, GEMINI_STOPS, bold=True), min_head_w)
         return render_split_pill(head, tier_tail, C_PILL_HERO, C_PILL_BG, tight=tight)
 
     word = brand_text[1:] if brand_text.startswith("✦") else brand_text
@@ -1081,9 +1090,7 @@ def render_gemini_pill(
 
     star_str = f"{fg(star_col)}{BOLD}{star}{RESET}"
     word_str = animated_gradient_text(word, stops, now, speed=0.52, glint=True, bold=True) if word else ""
-    head = f"{star_str}{word_str}"
-    if not compact:
-        head = f"{head} {render_arrow_stream(s, now, count=3)}"
+    head = pad_ansi_right(f"{star_str}{word_str}", min_head_w)
 
     return render_split_pill(head, tier_tail, C_PILL_HERO, C_PILL_BG, tight=tight)
 
@@ -1857,48 +1864,55 @@ def render_quota_group_pill(
     return render_pill(body, C_PILL_BG, accent=accent, tight=tight)
 
 
-def render_state_inner(state: str, now: float, compact: bool = False) -> str:
-    """Render agent state text (spinner + label + kinetic arrows) for Line 2's hero header."""
+def render_state_inner(state: str, now: float, compact: bool = False, min_head_w: int = 0) -> str:
+    """Render fixed-width agent state header (glowing animated icon + label, zero width shift)."""
     s = (state or "idle").lower()
     step = int(now * 3.3)
     accent = state_accent(s)
     pulse = 0.5 + 0.5 * math.sin(now * 4.4)
 
     if s == "idle":
-        return f"{fg(C_OK)}{BOLD}●{RESET}" if compact else f"{fg(C_OK)}{BOLD}● READY{RESET}"
+        out = f"{fg(C_OK)}{BOLD}●{RESET}" if compact else f"{fg(C_OK)}{BOLD}● READY{RESET}"
+        return out if compact else pad_ansi_right(out, min_head_w)
 
     if s == "working":
         icon = SPIN_WORK[step % len(SPIN_WORK)]
-        col = lerp_rgb(C_AQUA, C_OK, pulse)
+        col = lerp_rgb(C_AQUA, C_SPECULAR, 0.25 + 0.55 * pulse)
         if compact:
             return f"{fg(col)}{BOLD}{icon}{RESET}"
         lbl = animated_gradient_text("WORK", (C_AQUA, C_CYAN, C_OK), now, speed=0.6, glint=True)
-        return f"{fg(col)}{BOLD}{icon}{RESET} {lbl} {render_arrow_stream(s, now, count=3)}"
+        return pad_ansi_right(f"{fg(col)}{BOLD}{icon}{RESET} {lbl}", min_head_w)
     if s == "thinking":
         icon = SPIN_THINK[step % len(SPIN_THINK)]
-        col = lerp_rgb(C_AMBER, C_VIOLET, pulse)
+        col = lerp_rgb(C_AMBER, C_SPECULAR, 0.25 + 0.55 * pulse)
         if compact:
             return f"{fg(col)}{BOLD}{icon}{RESET}"
         lbl = animated_gradient_text("THINK", (C_AMBER, C_VIOLET, C_CYAN), now, speed=0.5, glint=True)
-        return f"{fg(col)}{BOLD}{icon}{RESET} {lbl} {render_arrow_stream(s, now, count=3)}"
+        return pad_ansi_right(f"{fg(col)}{BOLD}{icon}{RESET} {lbl}", min_head_w)
     if s == "tool_use":
         icon = SPIN_TOOL[step % len(SPIN_TOOL)]
-        col = lerp_rgb(C_VIOLET, C_AQUA, pulse)
+        col = lerp_rgb(C_VIOLET, C_SPECULAR, 0.25 + 0.55 * pulse)
         if compact:
             return f"{fg(col)}{BOLD}{icon}{RESET}"
         lbl = animated_gradient_text("TOOL", (C_VIOLET, C_CYAN, C_AQUA), now, speed=0.65, glint=True)
-        return f"{fg(col)}{BOLD}{icon}{RESET} {lbl} {render_arrow_stream(s, now, count=3)}"
+        return pad_ansi_right(f"{fg(col)}{BOLD}{icon}{RESET} {lbl}", min_head_w)
     if s == "reviewing":
         icon = SPIN_REVIEW[step % len(SPIN_REVIEW)]
-        return f"{fg(C_AMBER)}{BOLD}{icon}{RESET}" if compact else f"{fg(C_AMBER)}{BOLD}{icon} REVIEW{RESET} {render_arrow_stream(s, now, count=2)}"
+        col = lerp_rgb(C_AMBER, C_SPECULAR, 0.25 + 0.45 * pulse)
+        out = f"{fg(col)}{BOLD}{icon}{RESET}" if compact else f"{fg(col)}{BOLD}{icon} REVIEW{RESET}"
+        return out if compact else pad_ansi_right(out, min_head_w)
     if s in ("authenticating", "initializing"):
         icon = SPIN_INIT[step % len(SPIN_INIT)]
+        col = lerp_rgb(accent, C_SPECULAR, 0.25 + 0.45 * pulse)
         label = "AUTH" if s == "authenticating" else "INIT"
-        return f"{fg(accent)}{BOLD}{icon}{RESET}" if compact else f"{fg(accent)}{BOLD}{icon} {label}{RESET} {render_arrow_stream(s, now, count=3)}"
+        out = f"{fg(col)}{BOLD}{icon}{RESET}" if compact else f"{fg(col)}{BOLD}{icon} {label}{RESET}"
+        return out if compact else pad_ansi_right(out, min_head_w)
     if s == "error":
         col = lerp_rgb(C_CORAL, C_CRIMSON, pulse)
-        return f"{fg(col)}{BOLD}✕{RESET}" if compact else f"{fg(col)}{BOLD}✕ ERROR{RESET} {render_arrow_stream(s, now, count=3)}"
-    return f"{fg(C_SUBTEXT)}{BOLD}●{RESET}" if compact else f"{fg(C_SUBTEXT)}{BOLD}● {s.upper()}{RESET}"
+        out = f"{fg(col)}{BOLD}✕{RESET}" if compact else f"{fg(col)}{BOLD}✕ ERROR{RESET}"
+        return out if compact else pad_ansi_right(out, min_head_w)
+    out = f"{fg(C_SUBTEXT)}{BOLD}●{RESET}" if compact else f"{fg(C_SUBTEXT)}{BOLD}● {s.upper()}{RESET}"
+    return out if compact else pad_ansi_right(out, min_head_w)
 
 
 def render_ctx_pill(
@@ -2167,8 +2181,9 @@ def render_local_line(
     frame_w: int,
     state: str,
     now: float,
+    min_head_w: int = 0,
 ) -> str:
-    """Render Line 3: calm left host anchor + plain vitals, right-aligned unified GPU pill."""
+    """Render Line 3: left host split-pill (⬡ host  CPU · RAM · ↯) | right unified GPU pill."""
     gpus: list[dict[str, Any]] = hw.get("gpus") or []
     host = str(hw.get("host") or "local")
 
@@ -2210,6 +2225,7 @@ def render_local_line(
                 )
             else:
                 host_head = gradient_text(f"⬡ {host}", SILICON_STOPS, bold=True)
+            host_head = pad_ansi_right(host_head, min_head_w)
         elif prof["host"] == "icon":
             host_head = f"{fg(C_AQUA)}{BOLD}{hex_ch}{RESET}"
         else:
@@ -2326,7 +2342,16 @@ def render_statusline(
         show_tokens = False
         brand_text = "✦"
 
-    # ─── Line 1: Left Hero Brand (+Tier)  |  Right Unified Quota Pill ────────
+    # Pre-fetch local hardware so all 3 left header pills can share one exact aligned width
+    try:
+        hw: dict[str, Any] | None = hw_override if hw_override is not None else collect_local_hw()
+    except Exception:
+        hw = None
+
+    host_len = (len(str(hw.get("host") or "local")) + 2) if isinstance(hw, dict) else 8
+    head_w = max(len(brand_text), 8, host_len) if (not compact and not tiny and host_len <= 14) else (max(len(brand_text), 8) if not compact else 0)
+
+    # ─── Line 1: Left Split-Pill (✦ GEMINI  TIER) | Right Unified Quota Pill ─
     tier = data.get("plan_tier")
     left1_s = render_gemini_pill(
         brand_text,
@@ -2335,6 +2360,7 @@ def render_statusline(
         tier=tier if isinstance(tier, str) else None,
         compact=compact,
         tight=tight,
+        min_head_w=head_w,
     )
 
     q_shimmer = ((now * 4.0) % (q_bar_w + 6.0)) if is_active else None
@@ -2361,7 +2387,7 @@ def render_statusline(
     line1 = frame_hud_line(left1_s, right1_s, rail1_l, rail1_r, frame_w)
 
     # ─── Line 2: Left Split-Pill (State  Session Meta) | Right Context Pill ─
-    state_head = render_state_inner(state, now, compact=tiny)
+    state_head = render_state_inner(state, now, compact=tiny, min_head_w=head_w)
     meta2: list[str] = []
 
     if model_name:
@@ -2436,16 +2462,14 @@ def render_statusline(
         left2_s = _join_left2(meta2)
     line2 = frame_hud_line(left2_s, right2_s, rail2_l, rail2_r, frame_w)
 
-    # ─── Line 3: Left Host Anchor + Vitals  |  Right Unified GPU Pill ────────
-    try:
-        hw = hw_override if hw_override is not None else collect_local_hw()
-        line3 = render_local_line(hw, frame_w, state, now)
-    except Exception:
+    # ─── Line 3: Left Split-Pill (⬡ host  Vitals) | Right Unified GPU Pill ──
+    if hw is None:
         rail2_end_l = render_rail("╰─", 1, state, now)
         rail2_end_r = render_rail("─╯", 1, state, now)
         line2 = frame_hud_line(left2_s, right2_s, rail2_end_l, rail2_end_r, frame_w)
         return f"{line1}\n{line2}\n"
 
+    line3 = render_local_line(hw, frame_w, state, now, min_head_w=head_w)
     return f"{line1}\n{line2}\n{line3}\n"
 
 

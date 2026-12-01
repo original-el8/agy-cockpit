@@ -167,6 +167,24 @@ class StatuslineTests(unittest.TestCase):
         for ln in lines:
             self.assertEqual(sl.visible_len(ln), 118)
 
+    def test_zero_layout_shift_across_states(self) -> None:
+        hw = _sample_hw()
+        chevron_cols: set[tuple[int, int, int]] = set()
+        for state in ("idle", "working", "thinking", "tool_use", "reviewing", "error"):
+            out = sl.render_statusline(
+                _sample_payload(cols=160, state=state),
+                now=100.3,
+                hw_override=hw,
+                theme="amber",
+                caps="round",
+                honor_explicit=True,
+            )
+            plain = [sl.ANSI_RE.sub("", ln) for ln in out.splitlines()]
+            cols_found = tuple(ln.index("\ue0b0") for ln in plain)
+            self.assertEqual(len(set(cols_found)), 1, f"Chevrons misaligned in state={state}: {cols_found}")
+            chevron_cols.add(cols_found)
+        self.assertEqual(len(chevron_cols), 1, f"Pill widths shifted across states: {chevron_cols}")
+
     def test_find_gemini_buckets_excludes_other_vendors(self) -> None:
         quota = {
             "claude-5h": {"remaining_fraction": 0.1, "reset_in_seconds": 3600},
