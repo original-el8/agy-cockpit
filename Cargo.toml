@@ -1,6 +1,6 @@
 [package]
 name = "agy-cockpit"
-version = "0.2.3"
+version = "0.2.4"
 edition = "2024"
 description = "24-bit TrueColor pill-deck statusline for Antigravity CLI paired with a theme-synchronized tmux bar"
 license = "Apache-2.0"
