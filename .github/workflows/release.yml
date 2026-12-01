@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  build-linux:
     strategy:
       fail-fast: false
       matrix:
@@ -19,8 +19,6 @@ jobs:
             asset: agy-cockpit-linux-x86_64
           - os: ubuntu-24.04-arm
             asset: agy-cockpit-linux-aarch64
-          - os: macos-latest
-            asset: agy-cockpit-macos-aarch64
 
     runs-on: ${{ matrix.os }}
     steps:
@@ -47,7 +45,7 @@ jobs:
           path: dist/${{ matrix.asset }}
 
   publish:
-    needs: build
+    needs: build-linux
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:
@@ -73,3 +71,32 @@ jobs:
             --repo "${GITHUB_REPOSITORY}" \
             --title "agy-cockpit ${GITHUB_REF_NAME}" \
             --generate-notes
+
+  build-macos:
+    needs: publish
+    if: startsWith(github.ref, 'refs/tags/v')
+    continue-on-error: true
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run tests
+        run: cargo test
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Upload macOS asset and refresh SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist
+          cp target/release/agy-cockpit dist/agy-cockpit-macos-aarch64
+          chmod +x dist/agy-cockpit-macos-aarch64
+          gh release download "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" -p SHA256SUMS -D dist
+          (cd dist && shasum -a 256 agy-cockpit-macos-aarch64 >> SHA256SUMS)
+          gh release upload "${GITHUB_REF_NAME}" dist/agy-cockpit-macos-aarch64 dist/SHA256SUMS \
+            --repo "${GITHUB_REPOSITORY}" --clobber

@@ -103,6 +103,10 @@ Enable the statusline inside `agy`:
 # Configure laptop battery telemetry (auto | on | off)
 ~/.local/bin/agy-cockpit --set-battery auto
 
+# List or hide individual HUD widgets (persists with --set-hide)
+~/.local/bin/agy-cockpit --list-widgets
+~/.local/bin/agy-cockpit --set-hide artifacts,sandbox
+
 # Watch the live state animation cycle
 ~/.local/bin/agy-cockpit --demo --theme cyberpunk
 ```

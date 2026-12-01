@@ -1,10 +1,10 @@
-//! `agy-cockpit` — 24-bit TrueColor pill-deck statusline for Antigravity CLI & tmux.
+//! `agy-cockpit` — Modular 24-bit TrueColor pill-deck statusline for Antigravity CLI & tmux.
 
 mod hw;
 mod json;
-mod render;
 mod state;
 mod theme;
+mod widgets;
 
 use std::collections::BTreeMap;
 use std::env;
@@ -15,13 +15,16 @@ use std::time::Duration;
 
 use crate::hw::{HwSnapshot, collect_local_hw};
 use crate::json::Json;
-use crate::render::{render_statusline, render_tmux_bar_ansi, sample_payload};
 use crate::state::{
-    epoch_secs, record_agent_state, render_tmux_activity_pill, resolve_battery_mode, resolve_caps,
-    resolve_theme, save_prefs, self_bin_cmd, tmux_sync_state_path, update_settings_cli_flag,
+    epoch_secs, load_prefs, record_agent_state, render_tmux_activity_pill, resolve_battery_mode,
+    resolve_caps, resolve_theme, save_prefs, self_bin_cmd, tmux_sync_state_path,
+    update_settings_cli_flag,
 };
 use crate::theme::{
     BOLD, BatteryMode, CapStyle, RESET, THEMES, find_theme, sync_tmux_theme,
+};
+use crate::widgets::{
+    HudConfig, print_widgets_catalog, render_statusline, render_tmux_bar_ansi, sample_payload,
 };
 
 fn terminal_cols() -> usize {
@@ -43,7 +46,7 @@ fn print_help() {
     let names = THEMES.iter().map(|t| t.name).collect::<Vec<_>>().join(", ");
     println!(
         "\
-agy-cockpit {} — 24-bit TrueColor pill-deck statusline for Antigravity CLI & tmux
+agy-cockpit {} — Modular 24-bit TrueColor pill-deck statusline for Antigravity CLI & tmux
 
 USAGE:
   agy-cockpit [OPTIONS]          Read Antigravity statusline JSON from stdin and render 3-line HUD
@@ -52,9 +55,12 @@ OPTIONS:
   --theme <NAME>                 Override theme ({names})
   --caps <round|block>           Override pill endcap style (default: round)
   --battery <auto|on|off>        Configure laptop battery telemetry (default: auto)
+  --hide <CSV>                   Hide specific HUD widgets (e.g. vcs,artifacts,power,line3)
   --set-theme <NAME>             Persist active theme and sync running tmux server
   --set-caps <round|block>       Persist pill endcap style and sync running tmux server
   --set-battery <auto|on|off>    Persist laptop battery mode
+  --set-hide <CSV>               Persist hidden widgets (pass \"\" or \"none\" to clear)
+  --list-widgets                 List all toggleable HUD widget IDs
   --themes, --list-themes        Preview all themes live in the terminal
   --demo                         Watch animated agent state cycle in the terminal
   --tmux-activity [PANE_ID]      Render live 1s tmux top-bar activity pill for focused pane
@@ -65,10 +71,21 @@ OPTIONS:
     );
 }
 
-fn print_themes(caps_arg: Option<&str>) {
+fn resolve_hud_config(explicit_hide: &[String], honor_explicit: bool) -> HudConfig {
+    let prefs = load_prefs();
+    let prefs_hide = if honor_explicit {
+        None
+    } else {
+        prefs.get("hide").map(String::as_str)
+    };
+    HudConfig::from_sources(explicit_hide, prefs_hide)
+}
+
+fn print_themes(caps_arg: Option<&str>, hide_args: &[String]) {
     let active = resolve_theme(None, false, false).name;
     let active_caps = resolve_caps(caps_arg, false, caps_arg.is_some());
     let bat_mode = resolve_battery_mode(None, false, false);
+    let hud_cfg = resolve_hud_config(hide_args, false);
     let cols = terminal_cols();
     let hw = collect_local_hw();
     let now = epoch_secs();
@@ -81,7 +98,7 @@ fn print_themes(caps_arg: Option<&str>) {
         let _ = write!(
             out,
             "{}",
-            render_statusline(&payload, now, Some(&hw), th, active_caps, bat_mode)
+            render_statusline(&payload, now, Some(&hw), th, active_caps, bat_mode, &hud_cfg)
         );
     }
     let bin = self_bin_cmd();
@@ -100,11 +117,11 @@ fn cmd_set_theme(name: &str, quiet: bool) {
         eprintln!("Unknown theme '{name}'. Available themes: {valid}");
         process::exit(2);
     };
-    // Update settings.json first, then write statusline_prefs.json AFTER so prefs mtime >= settings mtime
     update_settings_cli_flag("--theme", th.name);
     save_prefs(&[("theme", th.name)]);
     let caps = resolve_caps(None, true, false);
     let bat_mode = resolve_battery_mode(None, true, false);
+    let hud_cfg = resolve_hud_config(&[], false);
     let synced = sync_tmux_theme(th, caps, &tmux_sync_state_path(), &self_bin_cmd(), true);
     if !quiet {
         let extra = if synced { " + tmux synced" } else { "" };
@@ -112,7 +129,15 @@ fn cmd_set_theme(name: &str, quiet: bool) {
         let hw = collect_local_hw();
         print!(
             "{}",
-            render_statusline(&sample_payload(160, "working"), epoch_secs(), Some(&hw), th, caps, bat_mode)
+            render_statusline(
+                &sample_payload(160, "working"),
+                epoch_secs(),
+                Some(&hw),
+                th,
+                caps,
+                bat_mode,
+                &hud_cfg
+            )
         );
     }
 }
@@ -126,6 +151,7 @@ fn cmd_set_caps(style: &str, quiet: bool) {
     save_prefs(&[("caps", caps.name())]);
     let th = resolve_theme(None, true, false);
     let bat_mode = resolve_battery_mode(None, true, false);
+    let hud_cfg = resolve_hud_config(&[], false);
     let synced = sync_tmux_theme(th, caps, &tmux_sync_state_path(), &self_bin_cmd(), true);
     if !quiet {
         let extra = if synced { " + tmux synced" } else { "" };
@@ -133,7 +159,15 @@ fn cmd_set_caps(style: &str, quiet: bool) {
         let hw = collect_local_hw();
         print!(
             "{}",
-            render_statusline(&sample_payload(160, "working"), epoch_secs(), Some(&hw), th, caps, bat_mode)
+            render_statusline(
+                &sample_payload(160, "working"),
+                epoch_secs(),
+                Some(&hw),
+                th,
+                caps,
+                bat_mode,
+                &hud_cfg
+            )
         );
     }
 }
@@ -150,10 +184,32 @@ fn cmd_set_battery(mode: &str, quiet: bool) {
     }
 }
 
-fn run_demo(theme_arg: Option<&str>, caps_arg: Option<&str>, battery_arg: Option<&str>) {
+fn cmd_set_hide(csv: &str, quiet: bool) {
+    let normalized = if csv.trim().eq_ignore_ascii_case("none") {
+        ""
+    } else {
+        csv.trim()
+    };
+    save_prefs(&[("hide", normalized)]);
+    if !quiet {
+        if normalized.is_empty() {
+            println!("Cleared hidden HUD widgets (all widgets visible).");
+        } else {
+            println!("Hidden HUD widgets set to '{}'.", normalized);
+        }
+    }
+}
+
+fn run_demo(
+    theme_arg: Option<&str>,
+    caps_arg: Option<&str>,
+    battery_arg: Option<&str>,
+    hide_args: &[String],
+) {
     let th = resolve_theme(theme_arg, false, theme_arg.is_some());
     let caps = resolve_caps(caps_arg, false, caps_arg.is_some());
     let bat_mode = resolve_battery_mode(battery_arg, false, battery_arg.is_some());
+    let hud_cfg = resolve_hud_config(hide_args, false);
     let cols = terminal_cols();
     let states = ["working", "thinking", "tool_use", "reviewing", "idle"];
 
@@ -165,7 +221,7 @@ fn run_demo(theme_arg: Option<&str>, caps_arg: Option<&str>, battery_arg: Option
         let payload = sample_payload(cols, st);
         for i in 0..10 {
             let hw = collect_local_hw();
-            let rendered = render_statusline(&payload, epoch_secs(), Some(&hw), th, caps, bat_mode);
+            let rendered = render_statusline(&payload, epoch_secs(), Some(&hw), th, caps, bat_mode, &hud_cfg);
             if i > 0 || s_idx > 0 {
                 let _ = write!(out, "\x1b[3A\x1b[J");
             }
@@ -183,6 +239,7 @@ fn main() {
     let mut theme_arg: Option<String> = None;
     let mut caps_arg: Option<String> = None;
     let mut battery_arg: Option<String> = None;
+    let mut hide_args: Vec<String> = Vec::new();
     let mut now_override: Option<f64> = None;
     let mut hw_json_arg: Option<String> = None;
     let mut quiet = false;
@@ -209,6 +266,10 @@ fn main() {
                 battery_arg = Some(args[i + 1].clone());
                 i += 1;
             }
+            "--hide" if i + 1 < args.len() => {
+                hide_args.push(args[i + 1].clone());
+                i += 1;
+            }
             "--now" if i + 1 < args.len() => {
                 now_override = args[i + 1].parse::<f64>().ok();
                 i += 1;
@@ -222,8 +283,13 @@ fn main() {
         i += 1;
     }
 
+    if args.iter().any(|a| a == "--list-widgets") {
+        print_widgets_catalog();
+        return;
+    }
+
     if args.iter().any(|a| a == "--themes" || a == "--list-themes") {
-        print_themes(caps_arg.as_deref());
+        print_themes(caps_arg.as_deref(), &hide_args);
         return;
     }
 
@@ -290,8 +356,19 @@ fn main() {
         return;
     }
 
+    if let Some(pos) = args.iter().position(|a| a == "--set-hide") {
+        let val = args.get(pos + 1).map(String::as_str).unwrap_or("");
+        cmd_set_hide(val, quiet);
+        return;
+    }
+
     if args.iter().any(|a| a == "--demo") {
-        run_demo(theme_arg.as_deref(), caps_arg.as_deref(), battery_arg.as_deref());
+        run_demo(
+            theme_arg.as_deref(),
+            caps_arg.as_deref(),
+            battery_arg.as_deref(),
+            &hide_args,
+        );
         return;
     }
 
@@ -307,6 +384,7 @@ fn main() {
     let th = resolve_theme(theme_arg.as_deref(), false, honor_explicit);
     let caps = resolve_caps(caps_arg.as_deref(), false, honor_explicit);
     let bat_mode = resolve_battery_mode(battery_arg.as_deref(), false, honor_explicit);
+    let hud_cfg = resolve_hud_config(&hide_args, honor_explicit);
     let now = now_override.unwrap_or_else(epoch_secs);
 
     if !no_sync && hw_json_arg.is_none() {
@@ -321,15 +399,18 @@ fn main() {
         None => Some(collect_local_hw()),
     };
 
-    print!("{}", render_statusline(&data, now, hw.as_ref(), th, caps, bat_mode));
+    print!(
+        "{}",
+        render_statusline(&data, now, hw.as_ref(), th, caps, bat_mode, &hud_cfg)
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::hw::{BatteryInfo, GpuInfo, MemInfo, short_gpu_name};
-    use crate::render::find_gemini_buckets;
     use crate::theme::{strip_ansi, visible_len};
+    use crate::widgets::quota::find_gemini_buckets;
 
     fn fake_hw_dual_gpu() -> HwSnapshot {
         let gib = 1024u64 * 1024 * 1024;
@@ -382,11 +463,12 @@ mod tests {
     fn all_themes_and_cap_styles_render_three_balanced_lines() {
         let hw = fake_hw_dual_gpu();
         let payload = sample_payload(160, "working");
+        let cfg = HudConfig::default();
         assert!(THEMES.iter().any(|t| t.name == "synthwave"));
         assert!(THEMES.iter().any(|t| t.name == "cyberpunk"));
         for th in THEMES {
             for caps in [CapStyle::Round, CapStyle::Block] {
-                let out = render_statusline(&payload, 100.2, Some(&hw), th, caps, BatteryMode::Auto);
+                let out = render_statusline(&payload, 100.2, Some(&hw), th, caps, BatteryMode::Auto, &cfg);
                 let lines: Vec<&str> = out.lines().collect();
                 assert_eq!(lines.len(), 3, "theme={} caps={}", th.name, caps.name());
                 assert!(strip_ansi(lines[0]).starts_with("╭─"));
@@ -406,9 +488,10 @@ mod tests {
     fn zero_layout_shift_across_states() {
         let hw = fake_hw_dual_gpu();
         let th = find_theme("cyberpunk").unwrap();
+        let cfg = HudConfig::default();
         let mut widths = Vec::new();
         for st in ["idle", "working", "thinking", "tool_use", "reviewing", "authenticating", "error"] {
-            let out = render_statusline(&sample_payload(150, st), 100.3, Some(&hw), th, CapStyle::Round, BatteryMode::Auto);
+            let out = render_statusline(&sample_payload(150, st), 100.3, Some(&hw), th, CapStyle::Round, BatteryMode::Auto, &cfg);
             let lines: Vec<&str> = out.lines().collect();
             let plain1 = strip_ansi(lines[1]);
             let chev = plain1.find('\u{e0b0}').expect("chevron on line 2");
@@ -421,8 +504,9 @@ mod tests {
     fn responsive_widths_never_overflow() {
         let hw = fake_hw_dual_gpu();
         let th = find_theme("obsidian").unwrap();
+        let cfg = HudConfig::default();
         for w in [64usize, 78, 96, 120, 160] {
-            let out = render_statusline(&sample_payload(w, "tool_use"), 100.3, Some(&hw), th, CapStyle::Round, BatteryMode::Auto);
+            let out = render_statusline(&sample_payload(w, "tool_use"), 100.3, Some(&hw), th, CapStyle::Round, BatteryMode::Auto, &cfg);
             for line in out.lines() {
                 assert!(
                     visible_len(line) <= w.saturating_sub(2).max(44),
@@ -450,19 +534,17 @@ mod tests {
             ..Default::default()
         };
         let th = find_theme("amber").unwrap();
+        let cfg = HudConfig::default();
         let payload = sample_payload(132, "idle");
 
-        // GPU-less laptop: right-aligned battery gauge pill
-        let out_auto = render_statusline(&payload, 100.0, Some(&laptop), th, CapStyle::Round, BatteryMode::Auto);
+        let out_auto = render_statusline(&payload, 100.0, Some(&laptop), th, CapStyle::Round, BatteryMode::Auto, &cfg);
         let l3 = strip_ansi(out_auto.lines().nth(2).unwrap());
         assert!(l3.contains("BAT") && l3.contains("74%↓") && l3.contains("11W") && l3.contains("4h20m"));
 
-        // Opt-out disables battery completely
-        let out_off = render_statusline(&payload, 100.0, Some(&laptop), th, CapStyle::Round, BatteryMode::Off);
+        let out_off = render_statusline(&payload, 100.0, Some(&laptop), th, CapStyle::Round, BatteryMode::Off, &cfg);
         let l3_off = strip_ansi(out_off.lines().nth(2).unwrap());
         assert!(!l3_off.contains("BAT") && !l3_off.contains("74%"));
 
-        // NVIDIA GPU laptop: inline battery on left + GPU on right
         let mut rtx_laptop = laptop.clone();
         rtx_laptop.gpus.push(GpuInfo {
             index: 0,
@@ -475,9 +557,26 @@ mod tests {
             power_w: Some(95.0),
             power_limit_w: Some(150.0),
         });
-        let out_rtx = render_statusline(&payload, 100.0, Some(&rtx_laptop), th, CapStyle::Round, BatteryMode::Auto);
+        let out_rtx = render_statusline(&payload, 100.0, Some(&rtx_laptop), th, CapStyle::Round, BatteryMode::Auto, &cfg);
         let l3_rtx = strip_ansi(out_rtx.lines().nth(2).unwrap());
         assert!(l3_rtx.contains("BAT 74%↓ 11W") && l3_rtx.contains("5090") && l3_rtx.contains("12/24G"));
+    }
+
+    #[test]
+    fn hud_config_hides_widgets_and_collapses_line3_cleanly() {
+        let hw = fake_hw_dual_gpu();
+        let th = find_theme("cyberpunk").unwrap();
+        let payload = sample_payload(140, "working");
+
+        let mut cfg = HudConfig::default();
+        cfg.apply_hide_csv("vcs,mode,line3");
+        let out = render_statusline(&payload, 100.0, Some(&hw), th, CapStyle::Round, BatteryMode::Auto, &cfg);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 2);
+        let l2 = strip_ansi(lines[1]);
+        assert!(l2.starts_with("╰─") && l2.ends_with("─╯"));
+        assert!(!l2.contains("main*"));
+        assert!(!l2.contains("AUTO"));
     }
 
     #[test]
@@ -512,8 +611,9 @@ mod tests {
             ..Default::default()
         };
         let th = find_theme("midnight").unwrap();
+        let cfg = HudConfig::default();
         let empty = Json::Obj(BTreeMap::new());
-        let out = render_statusline(&empty, 100.0, Some(&cpu_only), th, CapStyle::Round, BatteryMode::Auto);
+        let out = render_statusline(&empty, 100.0, Some(&cpu_only), th, CapStyle::Round, BatteryMode::Auto, &cfg);
         assert_eq!(out.lines().count(), 3);
     }
 }
