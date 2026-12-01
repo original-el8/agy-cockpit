@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Render Retina PNG screenshots of agy-cockpit themes and modes directly from statusline.py."""
+"""Render Retina PNG screenshots of agy-cockpit directly from the compiled Rust binary."""
 
 from __future__ import annotations
 
-import importlib.util
-import os
+import json
 import re
-import sys
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -14,11 +13,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "assets"
-
-SPEC = importlib.util.spec_from_file_location("statusline", ROOT / "statusline.py")
-assert SPEC and SPEC.loader
-sl = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(sl)
+BIN = ROOT / "target" / "release" / "agy-cockpit"
 
 FONT_REG_PATH = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
 FONT_BOLD_PATH = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"
@@ -26,11 +21,75 @@ FONT_BOLD_PATH = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"
 SGR_RE = re.compile(r"\033\[([0-9;]*)m")
 SUBBLOCKS = {"▏": 1, "▎": 2, "▍": 3, "▌": 4, "▋": 5, "▊": 6, "▉": 7, "█": 8}
 
-# Supersampled 2x terminal cell grid (downsampled to crisp 1x Retina PNG)
 SCALE = 2
 CELL_W = 9 * SCALE
 CELL_H = 20 * SCALE
 FONT_SIZE = 14 * SCALE
+
+THEME_META: dict[str, dict[str, Any]] = {
+    "amber": {
+        "desc": "Avionics flight-deck charcoal with warm amber-gold, ivory & cool ice",
+        "track_bg": (19, 17, 15), "pill_bg": (36, 33, 28), "border": (100, 90, 76),
+        "muted": (156, 144, 128), "subtext": (204, 192, 174), "text": (246, 238, 224),
+        "accent": (248, 184, 62),
+    },
+    "obsidian": {
+        "desc": "Neutral carbon-graphite glass with silver, ice-cyan & amber accents",
+        "track_bg": (17, 19, 24), "pill_bg": (31, 35, 43), "border": (82, 88, 102),
+        "muted": (140, 148, 164), "subtext": (188, 196, 210), "text": (238, 242, 248),
+        "accent": (86, 216, 240),
+    },
+    "cyberpunk": {
+        "desc": "Night City OLED-black glass with cyber yellow, neon pink, cyan & acid green",
+        "track_bg": (9, 9, 13), "pill_bg": (18, 19, 25), "border": (74, 78, 96),
+        "muted": (138, 144, 168), "subtext": (196, 202, 220), "text": (246, 248, 255),
+        "accent": (252, 238, 10),
+    },
+    "midnight": {
+        "desc": "Deep cobalt-slate glass with ice-cyan, violet & gold (colorblind-friendly)",
+        "track_bg": (14, 19, 32), "pill_bg": (25, 34, 56), "border": (66, 84, 122),
+        "muted": (128, 146, 182), "subtext": (176, 196, 230), "text": (230, 244, 255),
+        "accent": (56, 217, 245),
+    },
+    "tokyo": {
+        "desc": "Tokyo Night violet-indigo glass with neon magenta, hyper-blue & spring-teal",
+        "track_bg": (22, 22, 34), "pill_bg": (38, 42, 66), "border": (86, 95, 137),
+        "muted": (138, 148, 194), "subtext": (182, 192, 232), "text": (212, 224, 255),
+        "accent": (122, 162, 247),
+    },
+    "synthwave": {
+        "desc": "Outrun plum-violet glass with hot neon magenta, laser cyan & sunset gold",
+        "track_bg": (24, 14, 36), "pill_bg": (44, 25, 66), "border": (112, 72, 148),
+        "muted": (168, 132, 202), "subtext": (212, 184, 238), "text": (248, 234, 255),
+        "accent": (255, 92, 214),
+    },
+    "jade": {
+        "desc": "Deep emerald-pine glass with luminous jade, seafoam & warm gold",
+        "track_bg": (11, 23, 21), "pill_bg": (21, 41, 37), "border": (56, 102, 92),
+        "muted": (118, 164, 152), "subtext": (168, 212, 198), "text": (228, 250, 242),
+        "accent": (74, 238, 166),
+    },
+    "nord": {
+        "desc": "Arctic polar-slate glass with frost cyan, glacier blue & aurora hues",
+        "track_bg": (28, 33, 44), "pill_bg": (42, 49, 64), "border": (78, 88, 110),
+        "muted": (136, 150, 174), "subtext": (184, 196, 216), "text": (232, 236, 244),
+        "accent": (136, 192, 208),
+    },
+    "catppuccin": {
+        "desc": "Catppuccin Mocha velvet glass with sapphire, lavender, mauve & peach",
+        "track_bg": (22, 22, 35), "pill_bg": (38, 39, 58), "border": (90, 94, 118),
+        "muted": (150, 156, 184), "subtext": (190, 198, 226), "text": (208, 218, 246),
+        "accent": (203, 166, 247),
+    },
+}
+
+
+def _lerp(a: tuple[int, int, int], b: tuple[int, int, int], t: float) -> tuple[int, int, int]:
+    return (
+        int(round(a[0] + (b[0] - a[0]) * t)),
+        int(round(a[1] + (b[1] - a[1]) * t)),
+        int(round(a[2] + (b[2] - a[2]) * t)),
+    )
 
 
 def _load_fonts() -> tuple[ImageFont.FreeTypeFont, ImageFont.FreeTypeFont, ImageFont.FreeTypeFont]:
@@ -45,7 +104,6 @@ def parse_ansi_line(
     default_fg: tuple[int, int, int],
     default_bg: tuple[int, int, int],
 ) -> list[tuple[str, tuple[int, int, int], tuple[int, int, int], bool]]:
-    """Parse an ANSI TrueColor line into per-cell (char, fg, bg, bold) tuples."""
     cells: list[tuple[str, tuple[int, int, int], tuple[int, int, int], bool]] = []
     cur_fg = default_fg
     cur_bg = default_bg
@@ -92,7 +150,6 @@ def draw_terminal_lines(
     font_reg: ImageFont.FreeTypeFont,
     font_bold: ImageFont.FreeTypeFont,
 ) -> None:
-    """Rasterize ANSI lines with exact vector Powerline caps, chevrons, and sub-block bars."""
     stroke = max(1, int(round(1.4 * SCALE)))
     for row_idx, line in enumerate(lines):
         cy = y0 + row_idx * CELL_H
@@ -102,24 +159,22 @@ def draw_terminal_lines(
             x1 = cx + CELL_W
             y1 = cy + CELL_H
 
-            # Cell background fill (skip if canvas_bg)
             if bg_col != canvas_bg:
                 draw.rectangle([cx, cy, x1, y1], fill=bg_col)
 
-            # Vector Powerline rounded caps & chevron
-            if ch == "\ue0b6":  # Left rounded semicircle pill cap
+            if ch == "\ue0b6":
                 r = CELL_H // 2
                 draw.pieslice([cx, cy, cx + 2 * r, y1], 90, 270, fill=fg_col)
                 if cx + r < x1:
                     draw.rectangle([cx + r, cy, x1, y1], fill=fg_col)
                 continue
-            if ch == "\ue0b4":  # Right rounded semicircle pill cap
+            if ch == "\ue0b4":
                 r = CELL_H // 2
                 draw.pieslice([x1 - 2 * r, cy, x1, y1], 270, 90, fill=fg_col)
                 if cx < x1 - r:
                     draw.rectangle([cx, cy, x1 - r, y1], fill=fg_col)
                 continue
-            if ch == "\ue0b0":  # Right-pointing Powerline chevron
+            if ch == "\ue0b0":
                 draw.polygon([(cx, cy), (x1, cy + CELL_H // 2), (cx, y1)], fill=fg_col)
                 continue
             if ch == "▐":
@@ -129,7 +184,6 @@ def draw_terminal_lines(
                 draw.rectangle([cx, cy, cx + CELL_W // 2, y1], fill=fg_col)
                 continue
 
-            # Exact 1/8th-cell sub-block gauge fills
             if ch in SUBBLOCKS:
                 frac = SUBBLOCKS[ch] / 8.0
                 bw = max(1, int(round(CELL_W * frac)))
@@ -137,7 +191,6 @@ def draw_terminal_lines(
                 draw.rectangle([cx, cy + pad_v, cx + bw, y1 - pad_v], fill=fg_col)
                 continue
 
-            # Crisp box-drawing frame strokes
             mid_x = cx + CELL_W // 2
             mid_y = cy + CELL_H // 2
             if ch == "─":
@@ -167,7 +220,6 @@ def draw_terminal_lines(
                 draw.line([(cx, mid_y), (mid_x, mid_y)], fill=fg_col, width=stroke)
                 continue
 
-            # Crisp vector geometric dots/icons that DejaVu renders unevenly
             if ch == "●":
                 rad = int(3.4 * SCALE)
                 draw.ellipse([mid_x - rad, mid_y - rad, mid_x + rad, mid_y + rad], fill=fg_col)
@@ -180,7 +232,7 @@ def draw_terminal_lines(
                 rad = int(3.8 * SCALE)
                 draw.polygon([(mid_x, mid_y - rad), (mid_x + rad, mid_y), (mid_x, mid_y + rad), (mid_x - rad, mid_y)], fill=fg_col)
                 continue
-            if ch == "⬡" or ch == "⬢":
+            if ch in ("⬡", "⬢"):
                 rad = int(4.2 * SCALE)
                 pts = [
                     (mid_x, mid_y - rad),
@@ -206,16 +258,15 @@ def draw_terminal_lines(
                     cy + int(round(CELL_H * 0.60)),
                     cy + int(round(CELL_H * 0.79)),
                 )
-                bit_coords = (
+                for mask, bc, br in (
                     (0x01, 0, 0), (0x02, 0, 1), (0x04, 0, 2), (0x40, 0, 3),
                     (0x08, 1, 0), (0x10, 1, 1), (0x20, 1, 2), (0x80, 1, 3),
-                )
-                for mask, bc, br in bit_coords:
+                ):
                     if bits & mask:
                         bx, by = col_xs[bc], row_ys[br]
                         draw.ellipse([bx - dot_r, by - dot_r, bx + dot_r, by + dot_r], fill=fg_col)
                 continue
-            if ch == "✦" or ch == "✶" or ch == "✷":
+            if ch in ("✦", "✶", "✷"):
                 rad = int(4.6 * SCALE)
                 ir = int(1.5 * SCALE)
                 pts = [
@@ -238,56 +289,37 @@ def draw_terminal_lines(
             draw.text((cx, cy + 2 * SCALE), ch, fill=fg_col, font=font)
 
 
-def build_tmux_bar_ansi(theme_name: str, cols: int, show_activity: bool = True, host: str = "workstation") -> str:
-    """Build an ANSI representation of the matching tmux top pill bar."""
-    sl.apply_theme(theme_name, caps="round", honor_explicit=True)
-    th = sl.THEMES[theme_name]
-    pri_k, sec_k, _ = sl.TMUX_THEME_ACCENTS.get(theme_name, ("aqua", "blue", "ok"))
-    pri = th[pri_k]
-    sec = th[sec_k]
+def run_statusline(
+    payload: dict[str, Any],
+    hw: dict[str, Any],
+    theme: str,
+    battery: str = "auto",
+    now: float = 100.3,
+) -> list[str]:
+    res = subprocess.run(
+        [
+            str(BIN),
+            "--theme", theme,
+            "--caps", "round",
+            "--battery", battery,
+            "--now", str(now),
+            "--hw-json", json.dumps(hw),
+            "--no-sync",
+        ],
+        input=json.dumps(payload),
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return res.stdout.splitlines()
 
-    sess = sl.render_pill(
-        f"{sl.fg(pri)}{sl.BOLD}◈ {sl.fg(th['text'])}dev{sl.RESET}",
-        th["hero_bg"],
-    )
-    w0 = sl.render_pill(
-        f"{sl.fg(pri)}{sl.BOLD}● 0 {sl.fg(th['text'])}agy{sl.RESET}{sl.fg(sec)}·app{sl.RESET}",
-        th["hero_bg"],
-    )
-    w1 = sl.render_pill(
-        f"{sl.fg(pri)}{sl.BOLD}◆ {sl.RESET}{sl.fg(th['muted'])}1 {sl.fg(th['subtext'])}agy{sl.fg(th['muted'])}·bench{sl.RESET}",
-        th["pill_bg"],
-    )
-    w2 = sl.render_pill(
-        f"{sl.fg(th['muted'])}2 {sl.fg(th['subtext'])}shell{sl.RESET}",
-        th["pill_bg"],
-    )
 
-    left = f"{sess} {w0} {w1} {w2}"
-
-    right_parts: list[str] = []
-    if show_activity:
-        right_parts.append(
-            sl.render_pill(
-                f"{sl.fg(th['violet'])}{sl.BOLD}⣻ TOOL {sl.RESET}{sl.fg(th['text'])}14s{sl.RESET}",
-                th["hero_bg"],
-            )
-        )
-    right_parts.append(
-        sl.render_pill(
-            f"{sl.fg(pri)}{sl.BOLD}⬡ {sl.fg(sec)}{host}{sl.RESET}",
-            th["pill_bg"],
-        )
-    )
-    right_parts.append(
-        sl.render_pill(
-            f"{sl.fg(th['muted'])}Tue {sl.fg(th['text'])}{sl.BOLD}14:32{sl.RESET}",
-            th["hero_bg"],
-        )
-    )
-    right = " ".join(right_parts)
-    gap = max(2, cols - sl.visible_len(left) - sl.visible_len(right))
-    return f"{left}{' ' * gap}{right}"
+def run_tmux_bar(theme: str, cols: int, active: bool = True, host: str = "workstation") -> str:
+    cmd = [str(BIN), "--tmux-bar-preview", str(cols), "--theme", theme, "--caps", "round", "--host", host]
+    if active:
+        cmd.append("--active")
+    res = subprocess.run(cmd, check=True, capture_output=True, text=True)
+    return res.stdout.rstrip("\n")
 
 
 def workstation_hw() -> dict[str, Any]:
@@ -324,28 +356,48 @@ def workstation_hw() -> dict[str, Any]:
                 "power_limit_w": 1300.0,
             },
         ],
-        "gpu_hist": {"0": [0.0, 0.0, 0.0, 0.0], "1": [45.0, 78.0, 88.0, 92.0]},
+        "gpu_hist": {},
         "host_power_w": 85.0,
         "total_power_w": 833.0,
         "total_power_cap_w": 1900.0,
     }
 
 
-def laptop_hw(charging: bool = False) -> dict[str, Any]:
+def laptop_hw(charging: bool = False, with_gpu: bool = False) -> dict[str, Any]:
+    gpus: list[dict[str, Any]] = []
+    if with_gpu:
+        gpus.append(
+            {
+                "index": 0,
+                "name": "NVIDIA GeForce RTX 5090 Laptop GPU",
+                "short": "5090",
+                "util": 64.0,
+                "mem_used": int(14 * 1024**3),
+                "mem_total": int(24 * 1024**3),
+                "temp_c": 66,
+                "power_w": 115.0,
+                "power_limit_w": 175.0,
+            }
+        )
     return {
-        "host": "macbook",
-        "cores": 12,
-        "cpu_pct": 18.0 if not charging else 42.0,
+        "host": "sparkbook" if with_gpu else "macbook",
+        "cores": 16 if with_gpu else 12,
+        "cpu_pct": 28.0 if with_gpu else (42.0 if charging else 18.0),
         "cpu_hist": [12.0, 18.0],
         "load1": 1.6,
         "cpu_temp_c": None,
-        "mem": {"total": 36 * 1024**3, "used": 18 * 1024**3, "swap_total": 0, "swap_used": 0},
+        "mem": {
+            "total": (64 if with_gpu else 36) * 1024**3,
+            "used": (28 if with_gpu else 18) * 1024**3,
+            "swap_total": 0,
+            "swap_used": 0,
+        },
         "battery": (
             {"pct": 89.0, "status": "charging", "power_w": 38.0, "time_rem": "0h24m"}
             if charging
-            else {"pct": 74.0, "status": "discharging", "power_w": 11.2, "time_rem": "4h20m"}
+            else {"pct": 74.0, "status": "discharging", "power_w": 18.0 if with_gpu else 11.2, "time_rem": "4h20m"}
         ),
-        "gpus": [],
+        "gpus": gpus,
         "gpu_hist": {},
         "host_power_w": None,
         "total_power_w": None,
@@ -374,8 +426,8 @@ def sample_payload(cols: int, state: str = "working") -> dict[str, Any]:
 
 
 def _canvas_bg_for_theme(theme_name: str) -> tuple[int, int, int]:
-    t = sl.THEMES[theme_name]["track_bg"]
-    return (max(8, t[0] - 5), max(8, t[1] - 5), max(10, t[2] - 6))
+    t = THEME_META[theme_name]["track_bg"]
+    return (max(6, t[0] - 5), max(6, t[1] - 5), max(8, t[2] - 6))
 
 
 def render_hero(path: Path) -> None:
@@ -383,17 +435,10 @@ def render_hero(path: Path) -> None:
     cols = 132
     theme_name = "obsidian"
     canvas_bg = _canvas_bg_for_theme(theme_name)
-    th = sl.THEMES[theme_name]
+    th = THEME_META[theme_name]
 
-    tmux_line = build_tmux_bar_ansi(theme_name, cols - 2, show_activity=True, host="workstation")
-    sl_lines = sl.render_statusline(
-        sample_payload(cols, "tool_use"),
-        now=100.3,
-        hw_override=workstation_hw(),
-        theme=theme_name,
-        caps="round",
-        honor_explicit=True,
-    ).splitlines()
+    tmux_line = run_tmux_bar(theme_name, cols - 2, active=True, host="workstation")
+    sl_lines = run_statusline(sample_payload(cols, "tool_use"), workstation_hw(), theme_name)
 
     pad_x = 20 * SCALE
     pad_y = 18 * SCALE
@@ -405,8 +450,7 @@ def render_hero(path: Path) -> None:
     img = Image.new("RGB", (width, height), canvas_bg)
     draw = ImageDraw.Draw(img)
 
-    # Subtle window header chrome
-    draw.rectangle([0, 0, width, chrome_h], fill=sl.lerp_rgb(canvas_bg, th["pill_bg"], 0.45))
+    draw.rectangle([0, 0, width, chrome_h], fill=_lerp(canvas_bg, th["pill_bg"], 0.45))
     dot_y = chrome_h // 2
     for idx, col in enumerate(((255, 95, 86), (255, 189, 46), (39, 201, 63))):
         dx = 16 * SCALE + idx * 16 * SCALE
@@ -414,15 +458,12 @@ def render_hero(path: Path) -> None:
         draw.ellipse([dx - r, dot_y - r, dx + r, dot_y + r], fill=col)
     draw.text((76 * SCALE, 6 * SCALE), "agy-cockpit — tmux top bar + Antigravity CLI HUD (obsidian)", fill=th["muted"], font=font_lbl)
 
-    # Top tmux bar
     y_tmux = chrome_h + pad_y
     draw_terminal_lines(draw, [tmux_line], pad_x, y_tmux, canvas_bg, th["text"], font_reg, font_bold)
 
-    # Subtle prompt divider hint in center
     y_div = y_tmux + CELL_H + mid_gap // 2
-    draw.line([(pad_x, y_div), (width - pad_x, y_div)], fill=sl.lerp_rgb(canvas_bg, th["border"], 0.35), width=SCALE)
+    draw.line([(pad_x, y_div), (width - pad_x, y_div)], fill=_lerp(canvas_bg, th["border"], 0.35), width=SCALE)
 
-    # Bottom 3-line agy HUD
     y_sl = y_tmux + CELL_H + mid_gap
     draw_terminal_lines(draw, sl_lines, pad_x, y_sl, canvas_bg, th["text"], font_reg, font_bold)
 
@@ -433,10 +474,10 @@ def render_hero(path: Path) -> None:
 def render_themes_gallery(path: Path) -> None:
     font_reg, font_bold, font_lbl = _load_fonts()
     cols = 132
-    order = ("amber", "obsidian", "midnight", "tokyo", "synthwave", "jade", "nord", "catppuccin")
+    order = ("amber", "obsidian", "cyberpunk", "midnight", "tokyo", "synthwave", "jade", "nord", "catppuccin")
     hw = workstation_hw()
 
-    outer_bg = (9, 10, 14)
+    outer_bg = (8, 9, 13)
     outer_pad = 16 * SCALE
     card_pad_x = 16 * SCALE
     card_pad_y = 12 * SCALE
@@ -455,7 +496,7 @@ def render_themes_gallery(path: Path) -> None:
     draw = ImageDraw.Draw(img)
 
     for idx, tname in enumerate(order):
-        th = sl.THEMES[tname]
+        th = THEME_META[tname]
         cbg = _canvas_bg_for_theme(tname)
         cx = outer_pad
         cy = outer_pad + idx * (card_h + card_gap)
@@ -464,27 +505,18 @@ def render_themes_gallery(path: Path) -> None:
             [cx, cy, cx + card_w, cy + card_h],
             radius=10 * SCALE,
             fill=cbg,
-            outline=sl.lerp_rgb(cbg, th["border"], 0.55),
+            outline=_lerp(cbg, th["border"], 0.55),
             width=SCALE,
         )
 
-        # Theme title + description
-        pri_k = sl.TMUX_THEME_ACCENTS.get(tname, ("aqua", "blue", "ok"))[0]
         title = tname.upper()
-        draw.text((cx + card_pad_x, cy + 8 * SCALE), title, fill=th[pri_k], font=font_lbl)
+        draw.text((cx + card_pad_x, cy + 8 * SCALE), title, fill=th["accent"], font=font_lbl)
         desc_x = cx + card_pad_x + int(font_lbl.getlength(title)) + 10 * SCALE
         draw.text((desc_x, cy + 8 * SCALE), f"—  {th['desc']}", fill=th["muted"], font=font_lbl)
 
-        tmux_line = build_tmux_bar_ansi(tname, cols - 2, show_activity=(idx % 2 == 0), host="workstation")
+        tmux_line = run_tmux_bar(tname, cols - 2, active=(idx % 2 == 0), host="workstation")
         state = "working" if idx % 2 == 0 else "idle"
-        sl_lines = sl.render_statusline(
-            sample_payload(cols, state),
-            now=100.3,
-            hw_override=hw,
-            theme=tname,
-            caps="round",
-            honor_explicit=True,
-        ).splitlines()
+        sl_lines = run_statusline(sample_payload(cols, state), hw, tname)
 
         y_t = cy + title_h + card_pad_y // 2
         draw_terminal_lines(draw, [tmux_line], cx + card_pad_x, y_t, cbg, th["text"], font_reg, font_bold)
@@ -499,11 +531,12 @@ def render_laptop_preview(path: Path) -> None:
     font_reg, font_bold, font_lbl = _load_fonts()
     cols = 128
     cases = [
-        ("amber", "idle", False, "Laptop — on battery (amber)"),
-        ("nord", "working", True, "Laptop — charging while working (nord)"),
+        ("amber", "idle", False, False, "Laptop — on battery, right battery gauge (amber)"),
+        ("nord", "working", True, False, "Laptop — charging while working (nord)"),
+        ("cyberpunk", "tool_use", False, True, "RTX laptop — inline battery + live GPU pill (cyberpunk)"),
     ]
 
-    outer_bg = (9, 10, 14)
+    outer_bg = (8, 9, 13)
     outer_pad = 16 * SCALE
     card_pad_x = 16 * SCALE
     card_pad_y = 12 * SCALE
@@ -520,8 +553,8 @@ def render_laptop_preview(path: Path) -> None:
     img = Image.new("RGB", (total_w, total_h), outer_bg)
     draw = ImageDraw.Draw(img)
 
-    for idx, (tname, state, charging, caption) in enumerate(cases):
-        th = sl.THEMES[tname]
+    for idx, (tname, state, charging, with_gpu, caption) in enumerate(cases):
+        th = THEME_META[tname]
         cbg = _canvas_bg_for_theme(tname)
         cx = outer_pad
         cy = outer_pad + idx * (card_h + card_gap)
@@ -530,20 +563,17 @@ def render_laptop_preview(path: Path) -> None:
             [cx, cy, cx + card_w, cy + card_h],
             radius=10 * SCALE,
             fill=cbg,
-            outline=sl.lerp_rgb(cbg, th["border"], 0.55),
+            outline=_lerp(cbg, th["border"], 0.55),
             width=SCALE,
         )
         draw.text((cx + card_pad_x, cy + 8 * SCALE), caption, fill=th["subtext"], font=font_lbl)
 
-        sl_lines = sl.render_statusline(
+        sl_lines = run_statusline(
             sample_payload(cols, state),
-            now=100.3,
-            hw_override=laptop_hw(charging=charging),
-            theme=tname,
-            caps="round",
+            laptop_hw(charging=charging, with_gpu=with_gpu),
+            tname,
             battery="on",
-            honor_explicit=True,
-        ).splitlines()
+        )
         draw_terminal_lines(draw, sl_lines, cx + card_pad_x, cy + title_h + card_pad_y // 2, cbg, th["text"], font_reg, font_bold)
 
     out = img.resize((total_w // SCALE, total_h // SCALE), Image.Resampling.LANCZOS)

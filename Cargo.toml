@@ -1,0 +1,19 @@
+[package]
+name = "agy-cockpit"
+version = "0.2.0"
+edition = "2024"
+description = "24-bit TrueColor pill-deck statusline for Antigravity CLI paired with a theme-synchronized tmux bar"
+license = "Apache-2.0"
+repository = "https://github.com/original-el8/agy-cockpit"
+keywords = ["statusline", "tmux", "cli", "nvml", "hud"]
+categories = ["command-line-utilities"]
+
+[dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

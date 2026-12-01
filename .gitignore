@@ -1,5 +1,5 @@
+/target/
 __pycache__/
-*.py[cod]
+*.pyc
 .DS_Store
-*.swp
-*.bak.*
+*.tmp
