@@ -843,22 +843,52 @@ def render_pill(
     accent: RGB | None = None,
     tight: bool = False,
 ) -> str:
-    """Wrap content in a smooth Powerline rounded pill ( ... ) or beveled block capsule.
-
-    In 'round' mode both curved endcaps match the pill's own surface color for a seamless
-    monochrome silhouette; hero/active pills step up cleanly to the lighter C_PILL_HERO tone.
-    In 'block' mode an optional accent colors the left half-block cap.
-    """
+    """Wrap content in a smooth Powerline rounded pill ( ... ) or beveled block capsule."""
     surface = C_PILL_BG if pill_bg is None else pill_bg
     bg_seq = bg(surface)
     body = content.replace(RESET, f"{RESET}{bg_seq}")
-    if CAPS_NAME == "round":
-        # Rounded Powerline endcaps already provide visual curvature; keep inner padding sleek
-        pad = "" if tight else " "
-        return f"{fg(surface)}{CAP_LEFT}{RESET}{bg_seq}{pad}{body}{pad}{RESET}{fg(surface)}{CAP_RIGHT}{RESET}"
     pad = "" if tight else " "
+    if CAPS_NAME == "round":
+        return f"{fg(surface)}{CAP_LEFT}{RESET}{bg_seq}{pad}{body}{pad}{RESET}{fg(surface)}{CAP_RIGHT}{RESET}"
     left_col = accent if accent is not None else surface
     return f"{fg(left_col)}{CAP_LEFT}{RESET}{bg_seq}{pad}{body}{pad}{RESET}{fg(surface)}{CAP_RIGHT}{RESET}"
+
+
+def render_split_pill(
+    head: str,
+    tail: str,
+    head_bg: RGB | None = None,
+    tail_bg: RGB | None = None,
+    tight: bool = False,
+) -> str:
+    """Two-tone compound pill:  head  tail  (round) or ▐ head │ tail ▌ (block).
+
+    Keeps a deliberate 2-surface grammar: lighter hero_bg for left anchor headers and
+    uniform pill_bg for all secondary metadata and right-side telemetry modules.
+    """
+    h_surf = C_PILL_HERO if head_bg is None else head_bg
+    t_surf = C_PILL_BG if tail_bg is None else tail_bg
+    if not tail:
+        return render_pill(head, h_surf, tight=tight)
+
+    h_bg = bg(h_surf)
+    t_bg = bg(t_surf)
+    h_body = head.replace(RESET, f"{RESET}{h_bg}")
+    t_body = tail.replace(RESET, f"{RESET}{t_bg}")
+    pad = "" if tight else " "
+
+    if CAPS_NAME == "round":
+        sep = f"{RESET}{fg(h_surf)}{t_bg}\ue0b0{RESET}{t_bg}"
+        return (
+            f"{fg(h_surf)}{CAP_LEFT}{RESET}{h_bg}{pad}{h_body}{pad}"
+            f"{sep}{pad}{t_body}{pad}{RESET}{fg(t_surf)}{CAP_RIGHT}{RESET}"
+        )
+
+    sep = f"{RESET}{t_bg} {fg(C_SEP)}│{RESET}{t_bg} "
+    return (
+        f"{fg(h_surf)}{CAP_LEFT}{RESET}{h_bg}{pad}{h_body}{pad}"
+        f"{sep}{t_body}{pad}{RESET}{fg(t_surf)}{CAP_RIGHT}{RESET}"
+    )
 
 
 def sample_gradient(stops: tuple[tuple[float, RGB], ...], t: float) -> RGB:
@@ -1012,21 +1042,20 @@ def render_gemini_pill(
     compact: bool = False,
     tight: bool = False,
 ) -> str:
-    """Render Line 1's hero ✦ GEMINI pill (with optional integrated tier tag)."""
+    """Render Line 1's left split-pill:  ✦ GEMINI ▸››  TIER ."""
     s = (state or "idle").lower()
     is_active = s in ACTIVE_STATES or s == "error"
 
-    tier_suffix = ""
+    tier_tail = ""
     if isinstance(tier, str) and tier.strip() and not compact:
         t_col = lerp_rgb(C_AQUA, C_SPECULAR, 0.25 + 0.25 * math.sin(now * 3.5)) if is_active else C_SUBTEXT
-        tier_suffix = f" {fg(C_SEP)}·{RESET} {fg(t_col)}{BOLD}{tier.strip().upper()}{RESET}"
+        tier_tail = f"{fg(t_col)}{BOLD}{tier.strip().upper()}{RESET}"
 
     if not is_active:
-        inner = gradient_text(brand_text, GEMINI_STOPS, bold=True) + tier_suffix
-        return render_pill(inner, pill_bg=C_PILL_HERO, accent=C_BLUE, tight=tight)
+        head = gradient_text(brand_text, GEMINI_STOPS, bold=True)
+        return render_split_pill(head, tier_tail, C_PILL_HERO, C_PILL_BG, tight=tight)
 
     word = brand_text[1:] if brand_text.startswith("✦") else brand_text
-    accent = state_accent(s)
     pulse = 0.5 + 0.5 * math.sin(now * 4.6)
 
     if s == "thinking":
@@ -1052,13 +1081,11 @@ def render_gemini_pill(
 
     star_str = f"{fg(star_col)}{BOLD}{star}{RESET}"
     word_str = animated_gradient_text(word, stops, now, speed=0.52, glint=True, bold=True) if word else ""
-    inner = f"{star_str}{word_str}"
+    head = f"{star_str}{word_str}"
     if not compact:
-        inner = f"{inner} {render_arrow_stream(s, now, count=3)}"
-    inner += tier_suffix
+        head = f"{head} {render_arrow_stream(s, now, count=3)}"
 
-    edge_col = lerp_rgb(accent, C_SPECULAR, pulse * 0.45)
-    return render_pill(inner, pill_bg=C_PILL_HERO, accent=edge_col, tight=tight)
+    return render_split_pill(head, tier_tail, C_PILL_HERO, C_PILL_BG, tight=tight)
 
 
 def fmt_duration(seconds: float | int | None) -> str:
@@ -1823,64 +1850,55 @@ def render_quota_group_pill(
     compact: bool = False,
     tight: bool = False,
 ) -> str:
-    """Combine quota slots into one calm right-aligned pill separated by a subtle pipe."""
+    """Combine quota slots into one uniform C_PILL_BG right-aligned telemetry pill."""
     sep = f" {fg(C_SEP)}│{RESET} " if compact else f"  {fg(C_SEP)}│{RESET}  "
     body = sep.join(s[0] for s in slots)
-    critical = any(s[2] for s in slots)
     accent = next((s[1] for s in slots if s[1] is not None), None)
-    return render_pill(body, C_PILL_HERO if critical else C_PILL_BG, accent=accent, tight=tight)
+    return render_pill(body, C_PILL_BG, accent=accent, tight=tight)
 
 
-def render_state_pill(state: str, now: float, compact: bool = False, tight: bool = False) -> str:
-    """Render agent state anchor pill on unified C_PILL_HERO glass with glowing accent rim."""
+def render_state_inner(state: str, now: float, compact: bool = False) -> str:
+    """Render agent state text (spinner + label + kinetic arrows) for Line 2's hero header."""
     s = (state or "idle").lower()
     step = int(now * 3.3)
     accent = state_accent(s)
     pulse = 0.5 + 0.5 * math.sin(now * 4.4)
 
     if s == "idle":
-        inner = f"{fg(C_OK)}{BOLD}●{RESET}" if compact else f"{fg(C_OK)}{BOLD}● READY{RESET}"
-        return render_pill(inner, C_PILL_HERO, accent=C_OK, tight=tight)
+        return f"{fg(C_OK)}{BOLD}●{RESET}" if compact else f"{fg(C_OK)}{BOLD}● READY{RESET}"
 
     if s == "working":
         icon = SPIN_WORK[step % len(SPIN_WORK)]
         col = lerp_rgb(C_AQUA, C_OK, pulse)
         if compact:
-            inner = f"{fg(col)}{BOLD}{icon}{RESET}"
-        else:
-            lbl = animated_gradient_text("WORK", (C_AQUA, C_CYAN, C_OK), now, speed=0.6, glint=True)
-            inner = f"{fg(col)}{BOLD}{icon}{RESET} {lbl} {render_arrow_stream(s, now, count=3)}"
-    elif s == "thinking":
+            return f"{fg(col)}{BOLD}{icon}{RESET}"
+        lbl = animated_gradient_text("WORK", (C_AQUA, C_CYAN, C_OK), now, speed=0.6, glint=True)
+        return f"{fg(col)}{BOLD}{icon}{RESET} {lbl} {render_arrow_stream(s, now, count=3)}"
+    if s == "thinking":
         icon = SPIN_THINK[step % len(SPIN_THINK)]
         col = lerp_rgb(C_AMBER, C_VIOLET, pulse)
         if compact:
-            inner = f"{fg(col)}{BOLD}{icon}{RESET}"
-        else:
-            lbl = animated_gradient_text("THINK", (C_AMBER, C_VIOLET, C_CYAN), now, speed=0.5, glint=True)
-            inner = f"{fg(col)}{BOLD}{icon}{RESET} {lbl} {render_arrow_stream(s, now, count=3)}"
-    elif s == "tool_use":
+            return f"{fg(col)}{BOLD}{icon}{RESET}"
+        lbl = animated_gradient_text("THINK", (C_AMBER, C_VIOLET, C_CYAN), now, speed=0.5, glint=True)
+        return f"{fg(col)}{BOLD}{icon}{RESET} {lbl} {render_arrow_stream(s, now, count=3)}"
+    if s == "tool_use":
         icon = SPIN_TOOL[step % len(SPIN_TOOL)]
         col = lerp_rgb(C_VIOLET, C_AQUA, pulse)
         if compact:
-            inner = f"{fg(col)}{BOLD}{icon}{RESET}"
-        else:
-            lbl = animated_gradient_text("TOOL", (C_VIOLET, C_CYAN, C_AQUA), now, speed=0.65, glint=True)
-            inner = f"{fg(col)}{BOLD}{icon}{RESET} {lbl} {render_arrow_stream(s, now, count=3)}"
-    elif s == "reviewing":
+            return f"{fg(col)}{BOLD}{icon}{RESET}"
+        lbl = animated_gradient_text("TOOL", (C_VIOLET, C_CYAN, C_AQUA), now, speed=0.65, glint=True)
+        return f"{fg(col)}{BOLD}{icon}{RESET} {lbl} {render_arrow_stream(s, now, count=3)}"
+    if s == "reviewing":
         icon = SPIN_REVIEW[step % len(SPIN_REVIEW)]
-        inner = f"{fg(C_AMBER)}{BOLD}{icon}{RESET}" if compact else f"{fg(C_AMBER)}{BOLD}{icon} REVIEW{RESET} {render_arrow_stream(s, now, count=2)}"
-    elif s in ("authenticating", "initializing"):
+        return f"{fg(C_AMBER)}{BOLD}{icon}{RESET}" if compact else f"{fg(C_AMBER)}{BOLD}{icon} REVIEW{RESET} {render_arrow_stream(s, now, count=2)}"
+    if s in ("authenticating", "initializing"):
         icon = SPIN_INIT[step % len(SPIN_INIT)]
         label = "AUTH" if s == "authenticating" else "INIT"
-        inner = f"{fg(accent)}{BOLD}{icon}{RESET}" if compact else f"{fg(accent)}{BOLD}{icon} {label}{RESET} {render_arrow_stream(s, now, count=3)}"
-    elif s == "error":
+        return f"{fg(accent)}{BOLD}{icon}{RESET}" if compact else f"{fg(accent)}{BOLD}{icon} {label}{RESET} {render_arrow_stream(s, now, count=3)}"
+    if s == "error":
         col = lerp_rgb(C_CORAL, C_CRIMSON, pulse)
-        inner = f"{fg(col)}{BOLD}✕{RESET}" if compact else f"{fg(col)}{BOLD}✕ ERROR{RESET} {render_arrow_stream(s, now, count=3)}"
-    else:
-        inner = f"{fg(C_SUBTEXT)}{BOLD}●{RESET}" if compact else f"{fg(C_SUBTEXT)}{BOLD}● {s.upper()}{RESET}"
-
-    edge = lerp_rgb(accent, C_SPECULAR, pulse * 0.45)
-    return render_pill(inner, C_PILL_HERO, accent=edge, tight=tight)
+        return f"{fg(col)}{BOLD}✕{RESET}" if compact else f"{fg(col)}{BOLD}✕ ERROR{RESET} {render_arrow_stream(s, now, count=3)}"
+    return f"{fg(C_SUBTEXT)}{BOLD}●{RESET}" if compact else f"{fg(C_SUBTEXT)}{BOLD}● {s.upper()}{RESET}"
 
 
 def render_ctx_pill(
@@ -2187,21 +2205,15 @@ def render_local_line(
             if silicon_alive:
                 pulse = 0.5 + 0.5 * math.sin(now * 3.8)
                 h_col = lerp_rgb(C_AQUA, C_SPECULAR, 0.30 + 0.45 * pulse)
-                host_inner = f"{fg(h_col)}{BOLD}{hex_ch}{RESET} " + animated_gradient_text(
+                host_head = f"{fg(h_col)}{BOLD}{hex_ch}{RESET} " + animated_gradient_text(
                     host, SILICON_STOPS, now, speed=0.35, glint=hw_hot, bold=True
                 )
-                host_str = render_pill(host_inner, C_PILL_HERO, accent=h_col, tight=tight)
             else:
-                host_str = render_pill(
-                    gradient_text(f"⬡ {host}", SILICON_STOPS, bold=True),
-                    C_PILL_HERO,
-                    accent=C_CYAN,
-                    tight=tight,
-                )
+                host_head = gradient_text(f"⬡ {host}", SILICON_STOPS, bold=True)
         elif prof["host"] == "icon":
-            host_str = f"{fg(C_AQUA)}{hex_ch}{RESET}"
+            host_head = f"{fg(C_AQUA)}{BOLD}{hex_ch}{RESET}"
         else:
-            host_str = ""
+            host_head = ""
 
         vitals = _render_host_vitals(
             hw,
@@ -2213,7 +2225,11 @@ def render_local_line(
         )
 
         if gpus:
-            left_s = f"{host_str}  {vitals}" if (host_str and not tight) else (f"{host_str} {vitals}" if host_str else vitals)
+            left_s = (
+                render_split_pill(host_head, vitals, C_PILL_HERO, C_PILL_BG, tight=tight)
+                if host_head
+                else render_pill(vitals, C_PILL_BG, tight=tight)
+            )
             g_entries = [
                 _render_gpu_entry(
                     g,
@@ -2226,15 +2242,14 @@ def render_local_line(
                 for g in gpus
             ]
             sep = f" {fg(C_SEP)}│{RESET} " if tight else f"  {fg(C_SEP)}│{RESET}  "
-            any_computing = any(c for _, c in g_entries)
             right_s = render_pill(
                 sep.join(txt for txt, _ in g_entries),
-                C_PILL_HERO if any_computing else C_PILL_BG,
+                C_PILL_BG,
                 tight=tight,
             )
         else:
-            # CPU-only host: host anchor on left, RAM/CPU vitals pill on right
-            left_s = host_str
+            # CPU-only host: hero host pill on left, uniform C_PILL_BG vitals pill on right
+            left_s = render_pill(host_head, C_PILL_HERO, tight=tight) if host_head else ""
             right_s = render_pill(vitals, C_PILL_BG, tight=tight)
 
         candidate = frame_hud_line(left_s, right_s, rail3_l, rail3_r, frame_w)
@@ -2345,8 +2360,8 @@ def render_statusline(
         left1_s = render_gemini_pill(brand_text, state, now, tier=None, compact=True, tight=True)
     line1 = frame_hud_line(left1_s, right1_s, rail1_l, rail1_r, frame_w)
 
-    # ─── Line 2: Left State Pill + Clean Session Meta  |  Right Context Pill ─
-    state_pill = render_state_pill(state, now, compact=tiny, tight=tight)
+    # ─── Line 2: Left Split-Pill (State  Session Meta) | Right Context Pill ─
+    state_head = render_state_inner(state, now, compact=tiny)
     meta2: list[str] = []
 
     if model_name:
@@ -2413,10 +2428,7 @@ def render_statusline(
     rail2_r = render_rail("─┤", 1, state, now)
 
     def _join_left2(items: list[str]) -> str:
-        if not items:
-            return state_pill
-        sp = " " if tight else "  "
-        return f"{state_pill}{sp}{dot.join(items)}"
+        return render_split_pill(state_head, dot.join(items), C_PILL_HERO, C_PILL_BG, tight=tight)
 
     left2_s = _join_left2(meta2)
     while meta2 and visible_len(frame_hud_line(left2_s, right2_s, rail2_l, rail2_r, frame_w)) > frame_w:

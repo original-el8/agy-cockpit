@@ -6,10 +6,10 @@ Zero external Python dependencies: `statusline.py` uses only the Python 3 standa
 
 ## Components
 
-- **`statusline.py`**: Three-line balanced full-width HUD (`╭─ … ─╮`, `├─ … ─┤`, `╰─ … ─╯`) with a fixed spatial hierarchy — identity anchors on the left, clean pill-free metadata in the middle-left, and all quantitative gauges right-aligned in one calm pill per row:
-  - **Line 1 (`╭─ … ─╮`) — Gemini usage showcase**: Left hero brand pill (`✦ GEMINI` + tier, with animated starburst, flowing aurora gradient, specular glint, and chasing chevrons while active); right unified quota pill (`5h │ 1w`) with 1/8th-cell sub-block bars, elapsed-time pace hairlines, burn-rate cues, and reset countdowns.
-  - **Line 2 (`├─ … ─┤`) — Session context & agent telemetry**: Left animated state pill (`READY`, `WORK`, `THINK`, `TOOL`, `REVIEW`, `ERROR`) followed by plain-text model, `.git/HEAD` branch, cycle/vim mode, and active subagent/task/artifact counters; right context window gauge pill (`ctx`).
-  - **Line 3 (`╰─ … ─╯`) — Local silicon telemetry**: Left host badge pill (`⬡`) followed by clean host vitals (`/proc/stat` CPU%, `/proc/meminfo` RAM, and aggregate `hwmon` + GPU `↯` power draw); right unified GPU pill (`libnvidia-ml.so.1` `nvmlDeviceGetMemoryInfo_v2`) where idle GPUs stay compact and active/loaded GPUs show VRAM gauges, temperatures, and live compute arrows.
+- **`statusline.py`**: Three-line balanced full-width HUD (`╭─ … ─╮`, `├─ … ─┤`, `╰─ … ─╯`) with a strict 3-surface grammar — lighter `hero_bg` for the three left header badges (`✦ GEMINI`, state, `⬡ host`), uniform `pill_bg` for all docked metadata wings (``) and all right-aligned gauge capsules, and deeply recessed `track_bg` for inset bars:
+  - **Line 1 (`╭─ … ─╮`) — Gemini usage showcase**: Left compound pill (`✦ GEMINI  TIER`, with animated starburst, flowing aurora gradient, specular glint, and chasing chevrons while active); right unified quota pill (`5h │ 1w`) with 1/8th-cell sub-block bars, elapsed-time pace hairlines, burn-rate cues, and reset countdowns.
+  - **Line 2 (`├─ … ─┤`) — Session context & agent telemetry**: Left compound pill (`STATE  Model · branch · mode · counters`, with orbital spinners and kinetic arrows when active); right context window gauge pill (`ctx`).
+  - **Line 3 (`╰─ … ─╯`) — Local silicon telemetry**: Left compound pill (`⬡ host  CPU · RAM · ↯ power`); right unified GPU pill (`libnvidia-ml.so.1` `nvmlDeviceGetMemoryInfo_v2`) where idle GPUs stay compact and active/loaded GPUs show VRAM gauges, temperatures, and live compute arrows.
 - **`tmux.conf`**: Top-positioned floating Powerline pill bar (`status-position top`) matched to the active `agy` theme:
   - Live mode-aware session pill (`◈ <session>`, `▸ PREFIX`, `◈ COPY`, `↯ SYNC`).
   - Window pills with automatic directory disambiguation for `agy`/`bash`/`zsh` tabs (`0 agy·project`) and zoom markers (`⊕`).
