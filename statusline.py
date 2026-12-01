@@ -1008,13 +1008,21 @@ def render_gemini_pill(
     brand_text: str,
     state: str,
     now: float,
+    tier: str | None = None,
     compact: bool = False,
     tight: bool = False,
 ) -> str:
-    """Render Line 1's hero ✦ GEMINI pill — unified hero glass with animated aurora + arrows."""
+    """Render Line 1's hero ✦ GEMINI pill (with optional integrated tier tag)."""
     s = (state or "idle").lower()
-    if s not in ACTIVE_STATES and s != "error":
-        inner = gradient_text(brand_text, GEMINI_STOPS, bold=True)
+    is_active = s in ACTIVE_STATES or s == "error"
+
+    tier_suffix = ""
+    if isinstance(tier, str) and tier.strip() and not compact:
+        t_col = lerp_rgb(C_AQUA, C_SPECULAR, 0.25 + 0.25 * math.sin(now * 3.5)) if is_active else C_SUBTEXT
+        tier_suffix = f" {fg(C_SEP)}·{RESET} {fg(t_col)}{BOLD}{tier.strip().upper()}{RESET}"
+
+    if not is_active:
+        inner = gradient_text(brand_text, GEMINI_STOPS, bold=True) + tier_suffix
         return render_pill(inner, pill_bg=C_PILL_HERO, accent=C_BLUE, tight=tight)
 
     word = brand_text[1:] if brand_text.startswith("✦") else brand_text
@@ -1047,6 +1055,7 @@ def render_gemini_pill(
     inner = f"{star_str}{word_str}"
     if not compact:
         inner = f"{inner} {render_arrow_stream(s, now, count=3)}"
+    inner += tier_suffix
 
     edge_col = lerp_rgb(accent, C_SPECULAR, pulse * 0.45)
     return render_pill(inner, pill_bg=C_PILL_HERO, accent=edge_col, tight=tight)
@@ -1740,7 +1749,7 @@ def find_gemini_buckets(
     return five_h, weekly
 
 
-def render_quota_pill(
+def render_quota_slot_inner(
     label: str,
     bucket: dict[str, Any] | None,
     window_seconds: float,
@@ -1748,15 +1757,15 @@ def render_quota_pill(
     compact: bool = False,
     show_timer: bool = True,
     shimmer_pos: float | None = None,
-    tight: bool = False,
-) -> str:
+) -> tuple[str, RGB | None, bool]:
+    """Return (formatted_slot_str, alert_accent_or_None, is_critical)."""
     lbl = f"{fg(C_SUBTEXT)}{BOLD}{label}{RESET}"
     if bucket is None:
         empty = f"{bg(C_TRACK_BG)}{fg(C_BORDER)}{'·' * bar_width}{RESET}"
-        return render_pill(f"{lbl} {empty} {fg(C_MUTED)}--%{RESET}", C_PILL_BG, tight=tight)
+        return f"{lbl} {empty} {fg(C_MUTED)}--%{RESET}", None, False
 
     if bucket.get("disabled"):
-        return render_pill(f"{lbl} {fg(C_MUTED)}off{RESET}", C_PILL_BG, tight=tight)
+        return f"{lbl} {fg(C_MUTED)}off{RESET}", None, False
 
     rem = bucket.get("remaining_fraction")
     reset_s = get_reset_seconds(bucket)
@@ -1764,11 +1773,11 @@ def render_quota_pill(
     if not isinstance(rem, (int, float)):
         rem_amt = bucket.get("remaining_amount")
         if isinstance(rem_amt, (int, float)):
-            return render_pill(f"{lbl} {fg(C_TEXT)}{BOLD}{rem_amt:g}{RESET}", C_PILL_BG, tight=tight)
+            return f"{lbl} {fg(C_TEXT)}{BOLD}{rem_amt:g}{RESET}", None, False
         if reset_s is not None and reset_s > 0:
             rem = 0.0
         else:
-            return render_pill(f"{lbl} {fg(C_MUTED)}n/a{RESET}", C_PILL_BG, tight=tight)
+            return f"{lbl} {fg(C_MUTED)}n/a{RESET}", None, False
 
     rem = max(0.0, min(1.0, float(rem)))
     used = 1.0 - rem
@@ -1804,11 +1813,22 @@ def render_quota_pill(
             space = " " if not compact else ""
             timer_str = f" {fg(C_MUTED)}↻{space}{fg(C_SUBTEXT)}{dur}{RESET}"
 
-    # Keep unified pill surface; signal low/limit quota cleanly via left accent rim
-    pill_bg = C_PILL_HERO if rem <= 0.005 else C_PILL_BG
-    accent: RGB | None = C_CRIMSON if rem <= 0.005 else (C_CORAL if rem <= 0.20 else (C_AMBER if hot_pace else None))
+    critical = rem <= 0.005
+    accent: RGB | None = C_CRIMSON if critical else (C_CORAL if rem <= 0.20 else (C_AMBER if hot_pace else None))
+    return f"{lbl} {bar} {pct_str}{cue}{timer_str}", accent, critical
 
-    return render_pill(f"{lbl} {bar} {pct_str}{cue}{timer_str}", pill_bg, accent=accent, tight=tight)
+
+def render_quota_group_pill(
+    slots: list[tuple[str, RGB | None, bool]],
+    compact: bool = False,
+    tight: bool = False,
+) -> str:
+    """Combine quota slots into one calm right-aligned pill separated by a subtle pipe."""
+    sep = f" {fg(C_SEP)}│{RESET} " if compact else f"  {fg(C_SEP)}│{RESET}  "
+    body = sep.join(s[0] for s in slots)
+    critical = any(s[2] for s in slots)
+    accent = next((s[1] for s in slots if s[1] is not None), None)
+    return render_pill(body, C_PILL_HERO if critical else C_PILL_BG, accent=accent, tight=tight)
 
 
 def render_state_pill(state: str, now: float, compact: bool = False, tight: bool = False) -> str:
@@ -1973,17 +1993,18 @@ def _render_mem_inner(
     return " ".join(pieces)
 
 
-def _render_gpu_pill(
+def _render_gpu_entry(
     gpu: dict[str, Any],
-    hist: list[float],
-    spark_w: int,
     vram_bar_w: int,
     show_temp: bool,
-    power_mode: str,   # "all" | "active" | "none"
+    show_power: bool,
     now: float,
     short_mode: bool = False,
-    tight: bool = False,
-) -> str:
+) -> tuple[str, bool]:
+    """Render one GPU readout for the unified right-side GPU pill.
+
+    Idle GPUs stay visually quiet (no empty bar noise) so active/loaded GPUs stand out immediately.
+    """
     util = gpu.get("util")
     util_f = float(util) if isinstance(util, (int, float)) else 0.0
     util_frac = max(0.0, min(1.0, util_f / 100.0))
@@ -1994,11 +2015,9 @@ def _render_gpu_pill(
     vram_frac = max(0.0, min(1.0, mem_used / mem_total)) if has_vram else 0.0
 
     computing = util_f >= 10.0
-    active = util_f >= 5.0 or vram_frac >= 0.05
+    loaded = vram_frac >= 0.05
+    active = computing or loaded
     name_txt = f"G{gpu['index']}" if short_mode else str(gpu.get("short") or f"GPU{gpu['index']}")
-
-    pill_bg = C_PILL_BG
-    accent: RGB | None = None
 
     if computing and not short_mode:
         pulse = 0.5 + 0.5 * math.sin(now * (3.5 + util_frac * 3.5))
@@ -2007,127 +2026,122 @@ def _render_gpu_pill(
         a_col = lerp_rgb(therm, C_SPECULAR, pulse * 0.65)
         hot_stops = (C_AMBER, C_CORAL, C_CRIMSON) if util_f >= 70.0 else (C_AQUA, C_CYAN, C_OK)
         lbl = f"{fg(a_col)}{BOLD}{arrow_ch}{RESET}{animated_gradient_text(name_txt, hot_stops, now, speed=0.45 + util_frac * 0.4, glint=True)}"
-        pill_bg = C_PILL_HERO
-        accent = lerp_rgb(therm, C_SPECULAR, pulse * 0.40)
     elif active:
-        name_col = sample_gradient(USAGE_STOPS, max(util_frac, vram_frac * 0.7)) if util_f >= 60 else C_TEXT
-        lbl = f"{fg(name_col)}{BOLD}{name_txt}{RESET}"
-        accent = C_CYAN if vram_frac >= 0.25 else None
+        lbl = f"{fg(C_TEXT)}{BOLD}{name_txt}{RESET}"
     else:
-        lbl = f"{fg(C_SUBTEXT)}{BOLD}{name_txt}{RESET}"
+        lbl = f"{fg(C_MUTED)}{BOLD}{name_txt}{RESET}"
 
     pieces = [lbl]
 
     if util is not None:
-        u_col = sample_gradient(USAGE_STOPS, util_frac) if util_f >= 1.0 else C_MUTED
-        u_style = BOLD if util_f >= 1.0 else ""
-        if spark_w > 1:
-            pieces.append(render_sparkline(hist or [util_f], width=spark_w))
-        elif spark_w == 1:
-            pieces.append(render_meter_cell(util_f))
-        pieces.append(f"{fg(u_col)}{u_style}{int(round(util_f))}%{RESET}")
+        if util_f >= 1.0:
+            u_col = sample_gradient(USAGE_STOPS, util_frac)
+            pieces.append(f"{fg(u_col)}{BOLD}{int(round(util_f))}%{RESET}")
+        else:
+            pieces.append(f"{fg(C_MUTED)}0%{RESET}")
 
     if has_vram:
-        v_col = sample_gradient(USAGE_STOPS, vram_frac) if vram_frac >= 0.02 else C_SUBTEXT
-        if vram_bar_w > 0:
+        # Show the VRAM bar only on active/loaded GPUs so idle GPUs stay visually serene
+        if vram_bar_w > 0 and active:
             v_shimmer = ((now * (2.5 + util_frac * 3.0)) % (vram_bar_w + 3.0)) if computing else None
             pieces.append(render_gauge(vram_frac, width=vram_bar_w, shimmer_pos=v_shimmer))
         used_s, tot_s = fmt_gib_pair(mem_used, mem_total)
+        v_col = sample_gradient(USAGE_STOPS, vram_frac) if loaded else C_MUTED
         if short_mode:
-            pieces.append(f"{fg(v_col)}{BOLD}{used_s}G{RESET}")
+            pieces.append(f"{fg(v_col)}{BOLD if loaded else ''}{used_s}G{RESET}")
         else:
-            v_bold = BOLD if vram_frac >= 0.05 else ""
-            pieces.append(f"{fg(v_col)}{v_bold}{used_s}{RESET}{fg(C_MUTED)}/{tot_s}{RESET}")
+            pieces.append(f"{fg(v_col)}{BOLD if loaded else ''}{used_s}{RESET}{fg(C_MUTED)}/{tot_s}{RESET}")
 
     temp_c = gpu.get("temp_c")
-    if isinstance(temp_c, (int, float)) and (show_temp or temp_c >= 75):
+    if isinstance(temp_c, (int, float)) and ((show_temp and active) or temp_c >= 70):
         tcol = temp_color(temp_c)
         hot = f"{fg(C_CRIMSON)}{BOLD}!{RESET}" if temp_c >= 83 else ""
         pieces.append(f"{fg(tcol)}{int(round(temp_c))}°{RESET}{hot}")
 
     power_w = gpu.get("power_w")
     power_lim = gpu.get("power_limit_w") or 0.0
-    if isinstance(power_w, (int, float)) and power_mode != "none":
-        show_p = power_mode == "all" or (power_mode == "active" and (active or power_w >= 80.0))
-        if show_p:
-            p_frac = max(0.0, min(1.0, power_w / power_lim)) if power_lim > 0 else 0.25
-            p_col = sample_gradient(USAGE_STOPS, p_frac) if p_frac >= 0.35 else C_MUTED
-            pieces.append(f"{fg(p_col)}{fmt_watts(power_w)}{RESET}")
+    if isinstance(power_w, (int, float)) and show_power and computing:
+        p_frac = max(0.0, min(1.0, power_w / power_lim)) if power_lim > 0 else 0.35
+        p_col = sample_gradient(USAGE_STOPS, p_frac) if p_frac >= 0.40 else C_MUTED
+        pieces.append(f"{fg(p_col)}{fmt_watts(power_w)}{RESET}")
 
-    return render_pill(" ".join(pieces), pill_bg, accent=accent, tight=tight)
+    return " ".join(pieces), computing
 
 
-def _render_total_power_pill(
+def _render_host_vitals(
     hw: dict[str, Any],
+    show_gib: bool,
+    show_cpu_temp: bool,
+    show_power: bool,
     now: float,
-    active_pulse: bool,
-    tight: bool = False,
+    alive: bool,
 ) -> str:
+    """Render clean pill-free host vitals (CPU · RAM · ↯ power) for Line 3's middle-left zone."""
+    dot = f" {fg(C_SEP)}·{RESET} "
+    items: list[str] = []
+
+    cpu_pct = float(hw.get("cpu_pct") or 0.0)
+    cpu_frac = max(0.0, min(1.0, cpu_pct / 100.0))
+    c_col = sample_gradient(USAGE_STOPS, cpu_frac) if cpu_pct >= 15.0 else C_SUBTEXT
+    c_txt = f"{fg(C_MUTED)}CPU{RESET} {fg(c_col)}{BOLD if cpu_pct >= 15.0 else ''}{int(round(cpu_pct))}%{RESET}"
+    ctemp = hw.get("cpu_temp_c")
+    if isinstance(ctemp, (int, float)) and (show_cpu_temp or ctemp >= 78.0):
+        c_txt += f" {fg(temp_color(ctemp))}{int(round(ctemp))}°{RESET}"
+    items.append(c_txt)
+
+    mem = hw.get("mem") or {}
+    total = mem.get("total") or 0
+    used = mem.get("used") or 0
+    if total > 0:
+        m_frac = max(0.0, min(1.0, used / total))
+        m_col = sample_gradient(USAGE_STOPS, m_frac) if m_frac >= 0.55 else C_SUBTEXT
+        if show_gib:
+            us, ts = fmt_gib_pair(used, total)
+            m_txt = f"{fg(C_MUTED)}RAM{RESET} {fg(m_col)}{BOLD if m_frac >= 0.55 else ''}{us}{RESET}{fg(C_MUTED)}/{ts}{RESET}"
+        else:
+            m_txt = f"{fg(C_MUTED)}RAM{RESET} {fg(m_col)}{BOLD if m_frac >= 0.55 else ''}{int(round(m_frac * 100))}%{RESET}"
+        swap_total = mem.get("swap_total") or 0
+        swap_used = mem.get("swap_used") or 0
+        if swap_total > 0 and (swap_used / swap_total) >= 0.05:
+            su, _ = fmt_gib_pair(swap_used, swap_total)
+            m_txt += f" {fg(C_AMBER)}sw:{su}G{RESET}"
+        items.append(m_txt)
+
     pw = hw.get("total_power_w")
-    if not isinstance(pw, (int, float)) or pw <= 0:
-        return ""
-    cap = hw.get("total_power_cap_w")
-    if isinstance(cap, (int, float)) and cap > 0:
-        frac = max(0.0, min(1.0, pw / cap))
-    else:
-        frac = max(0.0, min(1.0, pw / 1200.0))
-    bolt_base = C_AMBER if frac < 0.70 else sample_gradient(USAGE_STOPS, frac)
-    pulse = 0.5 + 0.5 * math.sin(now * 4.4)
-    bolt_col = lerp_rgb(bolt_base, C_SPECULAR, pulse * 0.65) if (active_pulse or pw >= 350.0) else bolt_base
-    val_col = sample_gradient(USAGE_STOPS, frac) if frac >= 0.25 else C_SUBTEXT
-    accent = bolt_col if pw >= 500.0 else None
-    inner = f"{fg(bolt_col)}{BOLD}↯{RESET} {fg(val_col)}{BOLD}{fmt_watts(pw)}{RESET}"
-    return render_pill(inner, C_PILL_HERO if pw >= 500.0 else C_PILL_BG, accent=accent, tight=tight)
+    if show_power and isinstance(pw, (int, float)) and pw > 0:
+        cap = hw.get("total_power_cap_w")
+        p_frac = max(0.0, min(1.0, pw / cap)) if (isinstance(cap, (int, float)) and cap > 0) else min(1.0, pw / 1200.0)
+        bolt_base = C_AMBER if p_frac < 0.70 else sample_gradient(USAGE_STOPS, p_frac)
+        bolt_col = lerp_rgb(bolt_base, C_SPECULAR, 0.35 + 0.35 * math.sin(now * 4.4)) if (alive or pw >= 400.0) else bolt_base
+        val_col = sample_gradient(USAGE_STOPS, p_frac) if p_frac >= 0.30 else C_SUBTEXT
+        items.append(f"{fg(bolt_col)}{BOLD}↯{RESET} {fg(val_col)}{BOLD if p_frac >= 0.30 else ''}{fmt_watts(pw)}{RESET}")
+
+    return dot.join(items)
 
 
 def frame_hud_line(
-    left_pills: list[str],
-    right_pills: list[str],
+    left_str: str,
+    right_str: str,
     rail_l: str,
     rail_r: str,
     frame_w: int,
 ) -> str:
-    """Assemble a full-width framed HUD line with balanced left/right pill groups and hairline rails."""
-    left_s = " ".join(p for p in left_pills if p)
-    right_s = " ".join(p for p in right_pills if p)
+    """Assemble a clean full-width HUD line with generous negative space and mirrored end-caps."""
     rl_w = visible_len(rail_l)
     rr_w = visible_len(rail_r)
-    l_w = visible_len(left_s)
-    r_w = visible_len(right_s)
+    l_w = visible_len(left_str)
+    r_w = visible_len(right_str)
 
-    if left_s and right_s:
-        # rail_l + " " + left_s + bridge + right_s + " " + rail_r == frame_w
-        avail = frame_w - rl_w - rr_w - l_w - r_w - 2
-        if avail >= 3:
-            bridge = f" {fg(C_BORDER)}{'─' * (avail - 2)}{RESET} "
-        elif avail >= 1:
-            bridge = " " * avail
-        else:
-            bridge = " "
-        return f"{rail_l} {left_s}{bridge}{right_s} {rail_r}"
-
-    if left_s:
-        avail = frame_w - rl_w - rr_w - l_w - 2
-        if avail >= 2:
-            tail = f" {fg(C_BORDER)}{'─' * (avail - 1)}{RESET}"
-        elif avail == 1:
-            tail = " "
-        else:
-            tail = ""
-        return f"{rail_l} {left_s}{tail} {rail_r}"
-
-    if right_s:
-        avail = frame_w - rl_w - rr_w - r_w - 2
-        if avail >= 2:
-            lead = f"{fg(C_BORDER)}{'─' * (avail - 1)}{RESET} "
-        elif avail == 1:
-            lead = " "
-        else:
-            lead = ""
-        return f"{rail_l} {lead}{right_s} {rail_r}"
-
-    avail = max(0, frame_w - rl_w - rr_w)
-    return f"{rail_l}{fg(C_BORDER)}{'─' * avail}{RESET}{rail_r}"
+    if left_str and right_str:
+        gap = max(1, frame_w - rl_w - rr_w - l_w - r_w - 2)
+        return f"{rail_l} {left_str}{' ' * gap}{right_str} {rail_r}"
+    if left_str:
+        gap = max(0, frame_w - rl_w - rr_w - l_w - 2)
+        return f"{rail_l} {left_str}{' ' * gap} {rail_r}"
+    if right_str:
+        gap = max(0, frame_w - rl_w - rr_w - r_w - 2)
+        return f"{rail_l} {' ' * gap}{right_str} {rail_r}"
+    return f"{rail_l}{' ' * max(0, frame_w - rl_w - rr_w)}{rail_r}"
 
 
 def render_local_line(
@@ -2136,11 +2150,9 @@ def render_local_line(
     state: str,
     now: float,
 ) -> str:
-    """Render Line 3 local silicon pill deck, balanced left (host/CPU/MEM) & right (GPUs/power)."""
+    """Render Line 3: calm left host anchor + plain vitals, right-aligned unified GPU pill."""
     gpus: list[dict[str, Any]] = hw.get("gpus") or []
-    gpu_hist: dict[str, list[float]] = hw.get("gpu_hist") or {}
     host = str(hw.get("host") or "local")
-    single_or_none = len(gpus) <= 1
 
     max_gpu_util = max((float(g.get("util") or 0.0) for g in gpus), default=0.0)
     total_pw = float(hw.get("total_power_w") or 0.0)
@@ -2148,162 +2160,27 @@ def render_local_line(
     hw_hot = max_gpu_util >= 15.0 or total_pw >= 400.0
     silicon_alive = agent_active or hw_hot
 
-    profiles = [
-        {
-            "host": "full",
-            "split_sys": True,
-            "tight": False,
-            "cpu_spark": 5 if single_or_none else 4,
-            "cpu_bar": 0,
-            "cpu_temp": True,
-            "cpu_load": single_or_none,
-            "mem_bar": 7 if single_or_none else 5,
-            "mem_gib": True,
-            "mem_pct": single_or_none,
-            "gpu_spark": 5 if single_or_none else 4,
-            "gpu_vbar": 7 if single_or_none else 5,
-            "gpu_temp": True,
-            "gpu_pwr": "all",
-            "gpu_short": False,
-            "total_pwr": True,
-        },
-        {
-            "host": "full",
-            "split_sys": False,
-            "tight": False,
-            "cpu_spark": 4,
-            "cpu_bar": 0,
-            "cpu_temp": False,
-            "cpu_load": False,
-            "mem_bar": 4,
-            "mem_gib": True,
-            "mem_pct": False,
-            "gpu_spark": 4,
-            "gpu_vbar": 4,
-            "gpu_temp": True,
-            "gpu_pwr": "active",
-            "gpu_short": False,
-            "total_pwr": True,
-        },
-        {
-            "host": "full",
-            "split_sys": False,
-            "tight": True,
-            "cpu_spark": 3,
-            "cpu_bar": 0,
-            "cpu_temp": False,
-            "cpu_load": False,
-            "mem_bar": 4,
-            "mem_gib": True,
-            "mem_pct": False,
-            "gpu_spark": 3,
-            "gpu_vbar": 4,
-            "gpu_temp": True,
-            "gpu_pwr": "none",
-            "gpu_short": False,
-            "total_pwr": True,
-        },
-        {
-            "host": "full",
-            "split_sys": False,
-            "tight": True,
-            "cpu_spark": 1,
-            "cpu_bar": 0,
-            "cpu_temp": False,
-            "cpu_load": False,
-            "mem_bar": 3,
-            "mem_gib": True,
-            "mem_pct": False,
-            "gpu_spark": 1,
-            "gpu_vbar": 3,
-            "gpu_temp": True,
-            "gpu_pwr": "none",
-            "gpu_short": False,
-            "total_pwr": True,
-        },
-        {
-            "host": "icon",
-            "split_sys": False,
-            "tight": True,
-            "cpu_spark": 1,
-            "cpu_bar": 0,
-            "cpu_temp": False,
-            "cpu_load": False,
-            "mem_bar": 3,
-            "mem_gib": True,
-            "mem_pct": False,
-            "gpu_spark": 1,
-            "gpu_vbar": 0,
-            "gpu_temp": True,
-            "gpu_pwr": "none",
-            "gpu_short": False,
-            "total_pwr": True,
-        },
-        {
-            "host": "none",
-            "split_sys": False,
-            "tight": True,
-            "cpu_spark": 0,
-            "cpu_bar": 0,
-            "cpu_temp": False,
-            "cpu_load": False,
-            "mem_bar": 0,
-            "mem_gib": True,
-            "mem_pct": False,
-            "gpu_spark": 0,
-            "gpu_vbar": 0,
-            "gpu_temp": True,
-            "gpu_pwr": "none",
-            "gpu_short": False,
-            "total_pwr": False,
-        },
-        {
-            "host": "none",
-            "split_sys": False,
-            "tight": True,
-            "cpu_spark": 0,
-            "cpu_bar": 0,
-            "cpu_temp": False,
-            "cpu_load": False,
-            "mem_bar": 0,
-            "mem_gib": True,
-            "mem_pct": False,
-            "gpu_spark": 0,
-            "gpu_vbar": 0,
-            "gpu_temp": False,
-            "gpu_pwr": "none",
-            "gpu_short": False,
-            "total_pwr": False,
-        },
-        {
-            "host": "none",
-            "split_sys": False,
-            "tight": True,
-            "cpu_spark": 0,
-            "cpu_bar": 0,
-            "cpu_temp": False,
-            "cpu_load": False,
-            "mem_bar": 0,
-            "mem_gib": False,
-            "mem_pct": False,
-            "gpu_spark": 0,
-            "gpu_vbar": 0,
-            "gpu_temp": False,
-            "gpu_pwr": "none",
-            "gpu_short": True,
-            "total_pwr": False,
-        },
-    ]
-
     rail3_l = render_rail("╰─", 2, state, now, hw_hot=hw_hot)
     rail3_r = render_rail("─╯", 2, state, now, hw_hot=hw_hot)
     hex_ch = "⬢" if (silicon_alive and (int(now * 2.5) % 2 == 1)) else "⬡"
-    dot = f" {fg(C_SEP)}·{RESET} "
+
+    profiles = [
+        # Spacious full layout: host pill + CPU/RAM/Power text | unified GPU pill with 6-cell bars & temps
+        {"host": "full", "tight": False, "vbar": 6, "g_temp": True, "g_pwr": False, "gib": True, "c_temp": False, "pwr": True, "g_short": False},
+        # Balanced: tight pill padding, 5-cell VRAM bar on active GPU
+        {"host": "full", "tight": True, "vbar": 5, "g_temp": True, "g_pwr": False, "gib": True, "c_temp": False, "pwr": True, "g_short": False},
+        # Medium: drop GPU VRAM bar, keep crisp numbers & temps
+        {"host": "full", "tight": True, "vbar": 0, "g_temp": True, "g_pwr": False, "gib": True, "c_temp": False, "pwr": True, "g_short": False},
+        # Compact: icon host + vitals + GPUs
+        {"host": "icon", "tight": True, "vbar": 0, "g_temp": True, "g_pwr": False, "gib": True, "c_temp": False, "pwr": True, "g_short": False},
+        # Tight: no power, no temps
+        {"host": "none", "tight": True, "vbar": 0, "g_temp": False, "g_pwr": False, "gib": True, "c_temp": False, "pwr": False, "g_short": False},
+        # Ultra-tiny fallback
+        {"host": "none", "tight": True, "vbar": 0, "g_temp": False, "g_pwr": False, "gib": False, "c_temp": False, "pwr": False, "g_short": True},
+    ]
 
     rendered = ""
     for prof in profiles:
-        left_pills: list[str] = []
-        right_pills: list[str] = []
         tight = prof["tight"]
 
         if prof["host"] == "full":
@@ -2313,75 +2190,54 @@ def render_local_line(
                 host_inner = f"{fg(h_col)}{BOLD}{hex_ch}{RESET} " + animated_gradient_text(
                     host, SILICON_STOPS, now, speed=0.35, glint=hw_hot, bold=True
                 )
-                left_pills.append(render_pill(host_inner, C_PILL_HERO, accent=h_col, tight=tight))
+                host_str = render_pill(host_inner, C_PILL_HERO, accent=h_col, tight=tight)
             else:
-                left_pills.append(
-                    render_pill(
-                        gradient_text(f"⬡ {host}", SILICON_STOPS, bold=True),
-                        C_PILL_HERO,
-                        accent=C_CYAN,
-                        tight=tight,
-                    )
-                )
-
-        cpu_s = _render_cpu_inner(
-            hw,
-            spark_w=prof["cpu_spark"],
-            bar_w=prof["cpu_bar"],
-            show_temp=prof["cpu_temp"],
-            show_load=prof["cpu_load"],
-        )
-        mem_s = _render_mem_inner(
-            hw,
-            bar_w=prof["mem_bar"],
-            show_gib=prof["mem_gib"],
-            show_pct=prof["mem_pct"],
-        )
-
-        if prof["split_sys"]:
-            if cpu_s:
-                left_pills.append(render_pill(cpu_s, C_PILL_BG, tight=tight))
-            if mem_s:
-                left_pills.append(render_pill(mem_s, C_PILL_BG, tight=tight))
-        else:
-            sys_body = dot.join(p for p in (cpu_s, mem_s) if p)
-            if prof["host"] == "icon":
-                sys_body = f"{fg(C_AQUA)}{hex_ch}{RESET} {sys_body}"
-            if sys_body:
-                left_pills.append(render_pill(sys_body, C_PILL_BG, tight=tight))
-
-        for g in gpus:
-            g_hist = gpu_hist.get(str(g["index"])) or []
-            right_pills.append(
-                _render_gpu_pill(
-                    g,
-                    hist=g_hist,
-                    spark_w=prof["gpu_spark"],
-                    vram_bar_w=prof["gpu_vbar"],
-                    show_temp=prof["gpu_temp"],
-                    power_mode=prof["gpu_pwr"],
-                    now=now,
-                    short_mode=prof["gpu_short"],
+                host_str = render_pill(
+                    gradient_text(f"⬡ {host}", SILICON_STOPS, bold=True),
+                    C_PILL_HERO,
+                    accent=C_CYAN,
                     tight=tight,
                 )
+        elif prof["host"] == "icon":
+            host_str = f"{fg(C_AQUA)}{hex_ch}{RESET}"
+        else:
+            host_str = ""
+
+        vitals = _render_host_vitals(
+            hw,
+            show_gib=prof["gib"],
+            show_cpu_temp=prof["c_temp"],
+            show_power=prof["pwr"],
+            now=now,
+            alive=silicon_alive,
+        )
+
+        if gpus:
+            left_s = f"{host_str}  {vitals}" if (host_str and not tight) else (f"{host_str} {vitals}" if host_str else vitals)
+            g_entries = [
+                _render_gpu_entry(
+                    g,
+                    vram_bar_w=prof["vbar"],
+                    show_temp=prof["g_temp"],
+                    show_power=prof["g_pwr"],
+                    now=now,
+                    short_mode=prof["g_short"],
+                )
+                for g in gpus
+            ]
+            sep = f" {fg(C_SEP)}│{RESET} " if tight else f"  {fg(C_SEP)}│{RESET}  "
+            any_computing = any(c for _, c in g_entries)
+            right_s = render_pill(
+                sep.join(txt for txt, _ in g_entries),
+                C_PILL_HERO if any_computing else C_PILL_BG,
+                tight=tight,
             )
+        else:
+            # CPU-only host: host anchor on left, RAM/CPU vitals pill on right
+            left_s = host_str
+            right_s = render_pill(vitals, C_PILL_BG, tight=tight)
 
-        if prof["total_pwr"]:
-            single_gpu_already_shown = (
-                len(gpus) == 1
-                and hw.get("host_power_w") is None
-                and prof["gpu_pwr"] == "all"
-            )
-            if not single_gpu_already_shown:
-                pwr_p = _render_total_power_pill(hw, now, active_pulse=silicon_alive, tight=tight)
-                if pwr_p:
-                    right_pills.append(pwr_p)
-
-        # On CPU-only hosts (no GPUs), move MEM to right side for left/right symmetry
-        if not right_pills and len(left_pills) >= 3:
-            right_pills.append(left_pills.pop())
-
-        candidate = frame_hud_line(left_pills, right_pills, rail3_l, rail3_r, frame_w)
+        candidate = frame_hud_line(left_s, right_s, rail3_l, rail3_r, frame_w)
         rendered = candidate
         if visible_len(candidate) <= frame_w:
             break
@@ -2398,7 +2254,7 @@ def render_statusline(
     auto_sync_tmux: bool = False,
     honor_explicit: bool = False,
 ) -> str:
-    """Render the full 3-line balanced pill-deck HUD string with matching left & right frame caps."""
+    """Render the calm, scannable 3-line cockpit HUD (left anchors, clean middle metadata, right gauge pills)."""
     resolved_theme = apply_theme(theme, caps=caps, honor_explicit=honor_explicit)
     if auto_sync_tmux:
         sync_tmux_theme(resolved_theme, CAPS_NAME, force=False)
@@ -2422,24 +2278,24 @@ def render_statusline(
     five_h_bucket = five_h[1] if five_h else None
     weekly_bucket = weekly[1] if weekly else None
 
-    if cols >= 124:
-        q_bar_w = 14
-        ctx_bar_w = 10
+    if cols >= 120:
+        q_bar_w = 10
+        ctx_bar_w = 8
         compact = False
         tiny = False
         tight = False
         show_tokens = True
         brand_text = "✦ GEMINI"
-    elif cols >= 96:
-        q_bar_w = 9
+    elif cols >= 92:
+        q_bar_w = 8
         ctx_bar_w = 6
         compact = False
         tiny = False
         tight = True
         show_tokens = False
         brand_text = "✦ GEMINI"
-    elif cols >= 72:
-        q_bar_w = 6
+    elif cols >= 70:
+        q_bar_w = 5
         ctx_bar_w = 5
         compact = True
         tiny = False
@@ -2455,63 +2311,47 @@ def render_statusline(
         show_tokens = False
         brand_text = "✦"
 
-    # ─── Line 1: Gemini Usage Showcase (Left: Brand/Tier · Right: 5h/1w Quota) ──
-    left1: list[str] = [render_gemini_pill(brand_text, state, now, compact=compact, tight=tight)]
-
+    # ─── Line 1: Left Hero Brand (+Tier)  |  Right Unified Quota Pill ────────
     tier = data.get("plan_tier")
-    if isinstance(tier, str) and tier.strip() and not compact:
-        tier_col = lerp_rgb(C_AQUA, C_SPECULAR, 0.25 + 0.25 * math.sin(now * 3.5)) if is_active else C_AQUA
-        left1.append(render_pill(f"{fg(tier_col)}{BOLD}{tier.strip().upper()}{RESET}", C_PILL_BG, tight=tight))
+    left1_s = render_gemini_pill(
+        brand_text,
+        state,
+        now,
+        tier=tier if isinstance(tier, str) else None,
+        compact=compact,
+        tight=tight,
+    )
 
-    right1: list[str] = []
     q_shimmer = ((now * 4.0) % (q_bar_w + 6.0)) if is_active else None
-
+    q_slots: list[tuple[str, RGB | None, bool]] = []
     if not quota:
-        right1.append(render_quota_pill("5h", None, FIVE_HOURS_SECS, q_bar_w, compact=compact, show_timer=not tiny, tight=tight))
-        right1.append(render_quota_pill("1w", None, ONE_WEEK_SECS, q_bar_w, compact=compact, show_timer=not tiny, tight=tight))
+        q_slots.append(render_quota_slot_inner("5h", None, FIVE_HOURS_SECS, q_bar_w, compact=compact, show_timer=not tiny))
+        q_slots.append(render_quota_slot_inner("1w", None, ONE_WEEK_SECS, q_bar_w, compact=compact, show_timer=not tiny))
     elif five_h_bucket is not None and weekly_bucket is not None:
-        right1.append(render_quota_pill("5h", five_h_bucket, FIVE_HOURS_SECS, q_bar_w, compact=compact, show_timer=not tiny, shimmer_pos=q_shimmer, tight=tight))
-        right1.append(render_quota_pill("1w", weekly_bucket, ONE_WEEK_SECS, q_bar_w, compact=compact, show_timer=not tiny, tight=tight))
+        q_slots.append(render_quota_slot_inner("5h", five_h_bucket, FIVE_HOURS_SECS, q_bar_w, compact=compact, show_timer=not tiny, shimmer_pos=q_shimmer))
+        q_slots.append(render_quota_slot_inner("1w", weekly_bucket, ONE_WEEK_SECS, q_bar_w, compact=compact, show_timer=not tiny))
     elif five_h_bucket is not None:
-        right1.append(render_quota_pill("5h", five_h_bucket, FIVE_HOURS_SECS, q_bar_w + 4, compact=compact, show_timer=not tiny, shimmer_pos=q_shimmer, tight=tight))
+        q_slots.append(render_quota_slot_inner("5h", five_h_bucket, FIVE_HOURS_SECS, q_bar_w + 4, compact=compact, show_timer=not tiny, shimmer_pos=q_shimmer))
     elif weekly_bucket is not None:
-        right1.append(render_quota_pill("1w", weekly_bucket, ONE_WEEK_SECS, q_bar_w + 4, compact=compact, show_timer=not tiny, shimmer_pos=q_shimmer, tight=tight))
+        q_slots.append(render_quota_slot_inner("1w", weekly_bucket, ONE_WEEK_SECS, q_bar_w + 4, compact=compact, show_timer=not tiny, shimmer_pos=q_shimmer))
     else:
-        right1.append(render_quota_pill("5h", None, FIVE_HOURS_SECS, q_bar_w, compact=compact, show_timer=not tiny, tight=tight))
-        right1.append(render_quota_pill("1w", None, ONE_WEEK_SECS, q_bar_w, compact=compact, show_timer=not tiny, tight=tight))
+        q_slots.append(render_quota_slot_inner("5h", None, FIVE_HOURS_SECS, q_bar_w, compact=compact, show_timer=not tiny))
+        q_slots.append(render_quota_slot_inner("1w", None, ONE_WEEK_SECS, q_bar_w, compact=compact, show_timer=not tiny))
 
+    right1_s = render_quota_group_pill(q_slots, compact=compact, tight=tight)
     rail1_l = render_rail("╭─", 0, state, now)
     rail1_r = render_rail("─╮", 0, state, now)
-    if len(left1) > 1 and visible_len(frame_hud_line(left1, right1, rail1_l, rail1_r, frame_w)) > frame_w:
-        left1.pop()
-    line1 = frame_hud_line(left1, right1, rail1_l, rail1_r, frame_w)
+    if visible_len(frame_hud_line(left1_s, right1_s, rail1_l, rail1_r, frame_w)) > frame_w:
+        left1_s = render_gemini_pill(brand_text, state, now, tier=None, compact=True, tight=True)
+    line1 = frame_hud_line(left1_s, right1_s, rail1_l, rail1_r, frame_w)
 
-    # ─── Line 2: Session Context (Left: State/Model/Ctx · Right: Mode/VCS/Extras) ─
-    left2: list[str] = [render_state_pill(state, now, compact=tiny, tight=tight)]
+    # ─── Line 2: Left State Pill + Clean Session Meta  |  Right Context Pill ─
+    state_pill = render_state_pill(state, now, compact=tiny, tight=tight)
+    meta2: list[str] = []
 
     if model_name:
         short_model = model_name if not tiny else model_name.split("(")[0].strip()
-        left2.append(render_pill(f"{fg(C_TEXT)}{short_model}{RESET}", C_PILL_BG, tight=tight))
-
-    ctx_shimmer = ((now * 3.8) % (ctx_bar_w + 4.0)) if is_active else None
-    ctx_pill = render_ctx_pill(data.get("context_window"), ctx_bar_w, show_tokens=show_tokens, shimmer_pos=ctx_shimmer, tight=tight)
-    if ctx_pill:
-        left2.append(ctx_pill)
-
-    right2: list[str] = []
-    cycle_mode = data.get("cycle_mode")
-    if isinstance(cycle_mode, str) and cycle_mode and not tiny:
-        mode_colors = {
-            "plan": C_CYAN,
-            "auto": C_OK,
-            "accept-edits": C_AMBER,
-        }
-        mc = mode_colors.get(cycle_mode, C_VIOLET)
-        right2.append(render_pill(f"{fg(mc)}{BOLD}{cycle_mode.upper()}{RESET}", C_PILL_BG, tight=tight))
-
-    vim = data.get("vim")
-    if isinstance(vim, dict) and vim.get("mode"):
-        right2.append(render_pill(f"{fg(C_VIOLET)}{BOLD}{vim['mode']}{RESET}", C_PILL_BG, tight=tight))
+        meta2.append(f"{fg(C_TEXT)}{short_model}{RESET}")
 
     vcs = data.get("vcs")
     if isinstance(vcs, dict) and not tiny:
@@ -2522,9 +2362,22 @@ def render_statusline(
         if branch:
             dirty = "*" if vcs.get("dirty") else ""
             b_col = C_CORAL if dirty else C_BLUE
-            right2.append(render_pill(f"{fg(b_col)}{branch}{fg(C_AMBER)}{dirty}{RESET}", C_PILL_BG, tight=tight))
+            meta2.append(f"{fg(b_col)}{branch}{fg(C_AMBER)}{dirty}{RESET}")
 
-    extras: list[str] = []
+    cycle_mode = data.get("cycle_mode")
+    if isinstance(cycle_mode, str) and cycle_mode and not tiny:
+        mode_colors = {
+            "plan": C_CYAN,
+            "auto": C_OK,
+            "accept-edits": C_AMBER,
+        }
+        mc = mode_colors.get(cycle_mode, C_VIOLET)
+        meta2.append(f"{fg(mc)}{BOLD}{cycle_mode.upper()}{RESET}")
+
+    vim = data.get("vim")
+    if isinstance(vim, dict) and vim.get("mode"):
+        meta2.append(f"{fg(C_VIOLET)}{BOLD}{vim['mode']}{RESET}")
+
     subagents = data.get("subagents")
     if isinstance(subagents, list):
         running_subs = sum(
@@ -2532,44 +2385,53 @@ def render_statusline(
         )
         if running_subs:
             sub_arr = "▸" if (int(now * 3.3) % 2 == 0) else "»"
-            extras.append(f"{fg(C_CYAN)}{BOLD}{sub_arr}{running_subs} sub{RESET}")
+            meta2.append(f"{fg(C_CYAN)}{BOLD}{sub_arr}{running_subs} sub{RESET}")
     tasks = data.get("task_count") or 0
     if tasks:
-        extras.append(f"{fg(C_VIOLET)}{tasks} task{RESET}")
+        meta2.append(f"{fg(C_VIOLET)}{tasks} task{RESET}")
     arts = data.get("artifact_count") or 0
     if arts and not compact:
-        extras.append(f"{fg(C_SUBTEXT)}{arts} art{RESET}")
+        meta2.append(f"{fg(C_SUBTEXT)}{arts} art{RESET}")
     queued = data.get("pending_input_count") or 0
     if queued:
-        extras.append(f"{fg(C_AMBER)}{queued} queued{RESET}")
+        meta2.append(f"{fg(C_AMBER)}{queued} queued{RESET}")
     sandbox = data.get("sandbox")
     if isinstance(sandbox, dict) and sandbox.get("enabled"):
-        extras.append(f"{fg(C_OK)}sandbox{RESET}")
+        meta2.append(f"{fg(C_OK)}sandbox{RESET}")
 
-    if extras:
-        dot = f" {fg(C_SEP)}·{RESET} "
-        right2.append(render_pill(dot.join(extras), C_PILL_BG, tight=tight))
+    ctx_shimmer = ((now * 3.8) % (ctx_bar_w + 4.0)) if is_active else None
+    right2_s = render_ctx_pill(
+        data.get("context_window"),
+        ctx_bar_w,
+        show_tokens=show_tokens,
+        shimmer_pos=ctx_shimmer,
+        tight=tight,
+    )
 
-    # If no right-side badges exist (e.g., idle outside git repo), balance ctx onto the right!
-    if not right2 and len(left2) >= 3:
-        right2.append(left2.pop())
-
+    dot = f" {fg(C_SEP)}·{RESET} "
     rail2_l = render_rail("├─", 1, state, now)
     rail2_r = render_rail("─┤", 1, state, now)
-    while right2 and visible_len(frame_hud_line(left2, right2, rail2_l, rail2_r, frame_w)) > frame_w:
-        right2.pop()
-    while len(left2) > 2 and visible_len(frame_hud_line(left2, right2, rail2_l, rail2_r, frame_w)) > frame_w:
-        left2.pop()
-    line2 = frame_hud_line(left2, right2, rail2_l, rail2_r, frame_w)
 
-    # ─── Line 3: Local Silicon Telemetry Pill Deck ───────────────────────────
+    def _join_left2(items: list[str]) -> str:
+        if not items:
+            return state_pill
+        sp = " " if tight else "  "
+        return f"{state_pill}{sp}{dot.join(items)}"
+
+    left2_s = _join_left2(meta2)
+    while meta2 and visible_len(frame_hud_line(left2_s, right2_s, rail2_l, rail2_r, frame_w)) > frame_w:
+        meta2.pop()
+        left2_s = _join_left2(meta2)
+    line2 = frame_hud_line(left2_s, right2_s, rail2_l, rail2_r, frame_w)
+
+    # ─── Line 3: Left Host Anchor + Vitals  |  Right Unified GPU Pill ────────
     try:
         hw = hw_override if hw_override is not None else collect_local_hw()
         line3 = render_local_line(hw, frame_w, state, now)
     except Exception:
         rail2_end_l = render_rail("╰─", 1, state, now)
         rail2_end_r = render_rail("─╯", 1, state, now)
-        line2 = frame_hud_line(left2, right2, rail2_end_l, rail2_end_r, frame_w)
+        line2 = frame_hud_line(left2_s, right2_s, rail2_end_l, rail2_end_r, frame_w)
         return f"{line1}\n{line2}\n"
 
     return f"{line1}\n{line2}\n{line3}\n"
