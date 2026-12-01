@@ -215,6 +215,49 @@ class StatuslineTests(unittest.TestCase):
                     else:
                         os.environ[k] = v
 
+    def test_laptop_battery_gauge_and_opt_out(self) -> None:
+        laptop_hw = {
+            "host": "macbook",
+            "cores": 12,
+            "cpu_pct": 18.0,
+            "cpu_hist": [12.0, 18.0],
+            "load1": 1.4,
+            "cpu_temp_c": None,
+            "mem": {"total": 36 * 1024**3, "used": 18 * 1024**3, "swap_total": 0, "swap_used": 0},
+            "battery": {"pct": 74.0, "status": "discharging", "power_w": 11.2, "time_rem": "4h20m"},
+            "gpus": [],
+            "gpu_hist": {},
+            "host_power_w": None,
+            "total_power_w": None,
+            "total_power_cap_w": None,
+        }
+        out_on = sl.render_statusline(
+            _sample_payload(cols=140, state="idle"),
+            now=100.0,
+            hw_override=laptop_hw,
+            theme="obsidian",
+            battery="auto",
+            honor_explicit=True,
+        )
+        lines_on = out_on.splitlines()
+        self.assertEqual(len(lines_on), 3)
+        plain3 = sl.ANSI_RE.sub("", lines_on[2])
+        self.assertIn("74%", plain3)
+        self.assertIn("4h20m", plain3)
+        self.assertEqual(sl.visible_len(lines_on[2]), 138)
+
+        out_off = sl.render_statusline(
+            _sample_payload(cols=140, state="idle"),
+            now=100.0,
+            hw_override=laptop_hw,
+            theme="obsidian",
+            battery="off",
+            honor_explicit=True,
+        )
+        plain3_off = sl.ANSI_RE.sub("", out_off.splitlines()[2])
+        self.assertNotIn("74%", plain3_off)
+        self.assertNotIn("BAT", plain3_off)
+
     def test_find_gemini_buckets_excludes_other_vendors(self) -> None:
         quota = {
             "claude-5h": {"remaining_fraction": 0.1, "reset_in_seconds": 3600},

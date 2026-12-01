@@ -39,6 +39,9 @@ RGB = tuple[int, int, int]
 
 DEFAULT_THEME = "midnight"
 DEFAULT_CAPS = "round"
+DEFAULT_BATTERY_MODE = "auto"
+
+BATTERY_MODES = frozenset({"auto", "on", "off"})
 
 CAP_STYLES: dict[str, tuple[str, str]] = {
     "round": ("\ue0b6", "\ue0b4"),  # Powerline rounded semicircle pill caps ( ... )
@@ -560,6 +563,39 @@ def resolve_cap_style(
     if saved in CAP_STYLES:
         return saved
     return DEFAULT_CAPS
+
+
+def resolve_battery_mode(
+    explicit: str | None = None,
+    include_settings: bool = False,
+    honor_explicit: bool = False,
+) -> str:
+    if honor_explicit and explicit and explicit.lower() in BATTERY_MODES:
+        return explicit.lower()
+    if not honor_explicit and _prefs_newer_than_settings():
+        saved = _load_prefs().get("battery", "").strip().lower()
+        if saved in BATTERY_MODES:
+            return saved
+    if explicit and explicit.lower() in BATTERY_MODES:
+        return explicit.lower()
+    env = os.environ.get("AGY_STATUSLINE_BATTERY", "").strip().lower()
+    if env in BATTERY_MODES:
+        return env
+    if include_settings:
+        try:
+            with open(_settings_path(), "r", encoding="utf-8") as f:
+                cfg = json.load(f)
+            cmd = (cfg.get("statusLine") or {}).get("command", "")
+            tokens = shlex.split(cmd) if isinstance(cmd, str) else []
+            for i, tok in enumerate(tokens):
+                if tok == "--battery" and i + 1 < len(tokens) and tokens[i + 1].lower() in BATTERY_MODES:
+                    return tokens[i + 1].lower()
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+    saved = _load_prefs().get("battery", "").strip().lower()
+    if saved in BATTERY_MODES:
+        return saved
+    return DEFAULT_BATTERY_MODE
 
 
 # Active theme palette globals (bound via apply_theme())
@@ -1529,7 +1565,169 @@ def _read_proc_stat() -> tuple[int, int] | None:
         return None
 
 
+def _read_battery_linux() -> dict[str, Any] | None:
+    """Read laptop battery status from /sys/class/power_supply/BAT* (Linux)."""
+    root = "/sys/class/power_supply"
+    if not os.path.isdir(root):
+        return None
+    try:
+        entries = sorted(os.listdir(root))
+    except OSError:
+        return None
+
+    bats: list[dict[str, Any]] = []
+    for name in entries:
+        bdir = os.path.join(root, name)
+        try:
+            with open(os.path.join(bdir, "type"), "r", encoding="utf-8") as f:
+                if f.readline().strip().lower() != "battery":
+                    continue
+        except OSError:
+            if not name.upper().startswith("BAT"):
+                continue
+
+        cap_pct: float | None = None
+        try:
+            with open(os.path.join(bdir, "capacity"), "r", encoding="utf-8") as f:
+                cap_pct = float(f.readline().strip())
+        except (OSError, ValueError):
+            pass
+
+        if cap_pct is None:
+            continue
+
+        status = "unknown"
+        try:
+            with open(os.path.join(bdir, "status"), "r", encoding="utf-8") as f:
+                status = f.readline().strip().lower()
+        except OSError:
+            pass
+
+        power_w: float | None = None
+        try:
+            with open(os.path.join(bdir, "power_now"), "r", encoding="utf-8") as f:
+                uw = abs(int(f.readline().strip()))
+            if uw > 0:
+                power_w = uw / 1_000_000.0
+        except (OSError, ValueError):
+            try:
+                with open(os.path.join(bdir, "current_now"), "r", encoding="utf-8") as f:
+                    ua = abs(int(f.readline().strip()))
+                with open(os.path.join(bdir, "voltage_now"), "r", encoding="utf-8") as f:
+                    uv = abs(int(f.readline().strip()))
+                if ua > 0 and uv > 0:
+                    power_w = (ua * uv) / 1_000_000_000_000.0
+            except (OSError, ValueError):
+                pass
+
+        bats.append({
+            "pct": max(0.0, min(100.0, cap_pct)),
+            "status": status,
+            "power_w": round(power_w, 1) if power_w is not None else None,
+            "time_rem": None,
+        })
+
+    if not bats:
+        return None
+
+    avg_pct = sum(b["pct"] for b in bats) / len(bats)
+    statuses = {b["status"] for b in bats}
+    if "charging" in statuses:
+        agg_status = "charging"
+    elif "discharging" in statuses:
+        agg_status = "discharging"
+    elif "full" in statuses:
+        agg_status = "full"
+    else:
+        agg_status = bats[0]["status"]
+    pw_vals = [b["power_w"] for b in bats if isinstance(b.get("power_w"), (int, float))]
+    return {
+        "pct": round(avg_pct, 1),
+        "status": agg_status,
+        "power_w": round(sum(pw_vals), 1) if pw_vals else None,
+        "time_rem": None,
+    }
+
+
+def _read_battery_macos() -> dict[str, Any] | None:
+    """Read laptop battery status via `pmset -g batt` on macOS."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        res = subprocess.run(
+            ["pmset", "-g", "batt"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=0.6,
+        )
+        if res.returncode != 0:
+            return None
+        out = res.stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+    m = re.search(r"(\d+)%;\s*([^;]+);(?:\s*(\d+:\d+)\s+remaining)?", out)
+    if not m:
+        return None
+    pct = max(0.0, min(100.0, float(m.group(1))))
+    raw_st = m.group(2).strip().lower()
+    if "discharging" in raw_st:
+        st = "discharging"
+    elif "charging" in raw_st and "not charging" not in raw_st:
+        st = "charging"
+    elif "charged" in raw_st or "finishing charge" in raw_st:
+        st = "full"
+    else:
+        st = "ac"
+    time_rem = m.group(3)
+    if time_rem:
+        h_s, m_s = time_rem.split(":")
+        h_i, m_i = int(h_s), int(m_s)
+        time_rem = f"{h_i}h{m_i:02d}m" if h_i > 0 else f"{m_i}m"
+    return {
+        "pct": pct,
+        "status": st,
+        "power_w": None,
+        "time_rem": time_rem,
+    }
+
+
+def _read_battery() -> dict[str, Any] | None:
+    if sys.platform == "darwin":
+        return _read_battery_macos()
+    return _read_battery_linux()
+
+
+def _read_meminfo_macos() -> dict[str, int]:
+    """Read RAM usage on macOS via sysctl + vm_stat."""
+    if sys.platform != "darwin":
+        return {}
+    try:
+        tot_s = subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True, timeout=0.5).strip()
+        total = int(tot_s)
+        vm = subprocess.check_output(["vm_stat"], text=True, timeout=0.5)
+        ps_m = re.search(r"page size of (\d+) bytes", vm)
+        page_size = int(ps_m.group(1)) if ps_m else 16384
+        pages: dict[str, int] = {}
+        for line in vm.splitlines():
+            if ":" in line:
+                k, v = line.split(":", 1)
+                digits = re.sub(r"[^\d]", "", v)
+                if digits:
+                    pages[k.strip().lower()] = int(digits)
+        active = pages.get("pages active", 0)
+        wired = pages.get("pages wired down", 0)
+        compressed = pages.get("pages occupied by compressor", 0)
+        used = min(total, (active + wired + compressed) * page_size)
+        return {"total": total, "used": used, "swap_total": 0, "swap_used": 0}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+
+
 def _read_meminfo() -> dict[str, int]:
+    if sys.platform == "darwin":
+        return _read_meminfo_macos()
     want = ("MemTotal:", "MemAvailable:", "MemFree:", "Buffers:", "Cached:", "SwapTotal:", "SwapFree:")
     vals: dict[str, int] = {}
     try:
@@ -1861,6 +2059,7 @@ def collect_local_hw() -> dict[str, Any]:
 
     mem = _read_meminfo()
     cpu_temp, host_power_w, host_power_cap_w = _read_hwmon_sensors()
+    battery = _read_battery()
     gpus = _query_nvml_gpus()
 
     try:
@@ -1906,6 +2105,7 @@ def collect_local_hw() -> dict[str, Any]:
         "load1": round(load1, 2) if load1 is not None else None,
         "cpu_temp_c": round(cpu_temp, 1) if cpu_temp is not None else None,
         "mem": mem,
+        "battery": battery,
         "gpus": gpus,
         "gpu_hist": gpu_hist,
         "host_power_w": round(host_power_w, 1) if host_power_w is not None else None,
@@ -2323,6 +2523,92 @@ def _render_gpu_entry(
     return " ".join(pieces), computing
 
 
+def _render_battery_inline(bat: dict[str, Any], show_details: bool = True) -> str:
+    """Compact battery readout for left host vitals when GPUs occupy the right pill."""
+    pct = max(0.0, min(100.0, float(bat.get("pct") or 0.0)))
+    st = str(bat.get("status") or "").lower()
+    # Low battery = warm/alert color; healthy/charging = cool ok/subtext
+    if st == "charging":
+        col = C_OK
+        arrow = "↑"
+    elif st in ("full", "not charging", "ac"):
+        col = C_SUBTEXT
+        arrow = ""
+    elif pct <= 15.0:
+        col = C_CRIMSON
+        arrow = "↓!"
+    elif pct <= 30.0:
+        col = C_AMBER
+        arrow = "↓"
+    else:
+        col = C_OK if pct >= 70.0 else C_SUBTEXT
+        arrow = "↓"
+
+    txt = f"{fg(C_MUTED)}BAT{RESET} {fg(col)}{BOLD if (pct <= 30.0 or st == 'charging') else ''}{int(round(pct))}%{arrow}{RESET}"
+    if show_details:
+        pw = bat.get("power_w")
+        rem = bat.get("time_rem")
+        if isinstance(pw, (int, float)) and pw > 0.5:
+            txt += f" {fg(C_MUTED)}{pw:.0f}W{RESET}"
+        elif isinstance(rem, str) and rem:
+            txt += f" {fg(C_MUTED)}{rem}{RESET}"
+    return txt
+
+
+def _render_battery_gauge_pill(bat: dict[str, Any], bar_w: int, tight: bool = False) -> str:
+    """Full right-aligned battery gauge pill for laptops without discrete GPUs."""
+    pct = max(0.0, min(100.0, float(bat.get("pct") or 0.0)))
+    frac = pct / 100.0
+    st = str(bat.get("status") or "").lower()
+
+    # Invert thermal ramp for battery: 100% full = cool ok, 10% empty = crimson
+    bat_col = C_OK if st == "charging" else sample_gradient(USAGE_STOPS, 1.0 - frac)
+    if st == "charging":
+        sym = f"{fg(C_OK)}{BOLD}↯{RESET}"
+        suffix_arrow = f"{fg(C_OK)}↑{RESET}"
+    elif st in ("full", "not charging", "ac"):
+        sym = f"{fg(C_SUBTEXT)}●{RESET}"
+        suffix_arrow = ""
+    elif pct <= 15.0:
+        sym = f"{fg(C_CRIMSON)}{BOLD}!{RESET}"
+        suffix_arrow = f"{fg(C_CRIMSON)}↓{RESET}"
+    else:
+        sym = f"{fg(C_MUTED)}BAT{RESET}"
+        suffix_arrow = f"{fg(bat_col)}↓{RESET}"
+
+    # Render bar with full-is-healthy color
+    bar_parts = [bg(C_TRACK_BG)]
+    exact = frac * bar_w
+    full_c = int(math.floor(exact))
+    rem_8 = int(round((exact - full_c) * 8))
+    if rem_8 == 8:
+        full_c += 1
+        rem_8 = 0
+    for i in range(bar_w):
+        if i < full_c:
+            bar_parts.append(f"{fg(bat_col)}█")
+        elif i == full_c and rem_8 > 0:
+            bar_parts.append(f"{fg(bat_col)}{BLOCKS[rem_8]}")
+        else:
+            bar_parts.append(" ")
+    bar_parts.append(RESET)
+    bar = "".join(bar_parts) if bar_w > 0 else ""
+
+    pieces = [sym]
+    if bar:
+        pieces.append(bar)
+    pieces.append(f"{fg(bat_col)}{BOLD}{int(round(pct)):>3d}%{RESET}{suffix_arrow}")
+
+    pw = bat.get("power_w")
+    rem = bat.get("time_rem")
+    if isinstance(pw, (int, float)) and pw > 0.5:
+        pieces.append(f"{fg(C_MUTED)}{pw:.0f}W{RESET}")
+    if isinstance(rem, str) and rem:
+        pieces.append(f"{fg(C_SUBTEXT)}{rem}{RESET}")
+
+    return render_pill(" ".join(pieces), C_PILL_BG, tight=tight)
+
+
 def _render_host_vitals(
     hw: dict[str, Any],
     show_gib: bool,
@@ -2330,8 +2616,9 @@ def _render_host_vitals(
     show_power: bool,
     now: float,
     alive: bool,
+    inline_battery: dict[str, Any] | None = None,
 ) -> str:
-    """Render clean pill-free host vitals (CPU · RAM · ↯ power) for Line 3's middle-left zone."""
+    """Render clean host vitals (CPU · RAM · optional BAT / ↯ power) for Line 3's left detail wing."""
     dot = f" {fg(C_SEP)}·{RESET} "
     items: list[str] = []
 
@@ -2362,14 +2649,17 @@ def _render_host_vitals(
             m_txt += f" {fg(C_AMBER)}sw:{su}G{RESET}"
         items.append(m_txt)
 
-    pw = hw.get("total_power_w")
-    if show_power and isinstance(pw, (int, float)) and pw > 0:
-        cap = hw.get("total_power_cap_w")
-        p_frac = max(0.0, min(1.0, pw / cap)) if (isinstance(cap, (int, float)) and cap > 0) else min(1.0, pw / 1200.0)
-        bolt_base = C_AMBER if p_frac < 0.70 else sample_gradient(USAGE_STOPS, p_frac)
-        bolt_col = lerp_rgb(bolt_base, C_SPECULAR, 0.35 + 0.35 * math.sin(now * 4.4)) if (alive or pw >= 400.0) else bolt_base
-        val_col = sample_gradient(USAGE_STOPS, p_frac) if p_frac >= 0.30 else C_SUBTEXT
-        items.append(f"{fg(bolt_col)}{BOLD}↯{RESET} {fg(val_col)}{BOLD if p_frac >= 0.30 else ''}{fmt_watts(pw)}{RESET}")
+    if inline_battery is not None:
+        items.append(_render_battery_inline(inline_battery, show_details=show_power))
+    else:
+        pw = hw.get("total_power_w")
+        if show_power and isinstance(pw, (int, float)) and pw > 0:
+            cap = hw.get("total_power_cap_w")
+            p_frac = max(0.0, min(1.0, pw / cap)) if (isinstance(cap, (int, float)) and cap > 0) else min(1.0, pw / 1200.0)
+            bolt_base = C_AMBER if p_frac < 0.70 else sample_gradient(USAGE_STOPS, p_frac)
+            bolt_col = lerp_rgb(bolt_base, C_SPECULAR, 0.35 + 0.35 * math.sin(now * 4.4)) if (alive or pw >= 400.0) else bolt_base
+            val_col = sample_gradient(USAGE_STOPS, p_frac) if p_frac >= 0.30 else C_SUBTEXT
+            items.append(f"{fg(bolt_col)}{BOLD}↯{RESET} {fg(val_col)}{BOLD if p_frac >= 0.30 else ''}{fmt_watts(pw)}{RESET}")
 
     return dot.join(items)
 
@@ -2405,9 +2695,12 @@ def render_local_line(
     state: str,
     now: float,
     min_head_w: int = 0,
+    battery_mode: str = DEFAULT_BATTERY_MODE,
 ) -> str:
-    """Render Line 3: left host split-pill (⬡ host  CPU · RAM · ↯) | right unified GPU pill."""
+    """Render Line 3: left host split-pill (⬡ host  CPU · RAM · ↯) | right unified GPU or battery pill."""
     gpus: list[dict[str, Any]] = hw.get("gpus") or []
+    raw_bat = hw.get("battery") if isinstance(hw.get("battery"), dict) else None
+    bat = raw_bat if (battery_mode != "off" and raw_bat is not None) else None
     host = str(hw.get("host") or "local")
 
     max_gpu_util = max((float(g.get("util") or 0.0) for g in gpus), default=0.0)
@@ -2461,6 +2754,7 @@ def render_local_line(
             show_power=prof["pwr"],
             now=now,
             alive=silicon_alive,
+            inline_battery=bat if gpus else None,
         )
 
         if gpus:
@@ -2486,8 +2780,16 @@ def render_local_line(
                 C_PILL_BG,
                 tight=tight,
             )
+        elif bat is not None:
+            # Laptop without discrete NVIDIA GPU: host + CPU/RAM on left, full battery gauge pill on right
+            left_s = (
+                render_split_pill(host_head, vitals, C_PILL_HERO, C_PILL_BG, tight=tight)
+                if host_head
+                else render_pill(vitals, C_PILL_BG, tight=tight)
+            )
+            right_s = _render_battery_gauge_pill(bat, bar_w=prof["vbar"] + 2 if prof["vbar"] else 0, tight=tight)
         else:
-            # CPU-only host: hero host pill on left, uniform C_PILL_BG vitals pill on right
+            # CPU-only desktop/server: hero host pill on left, uniform C_PILL_BG vitals pill on right
             left_s = render_pill(host_head, C_PILL_HERO, tight=tight) if host_head else ""
             right_s = render_pill(vitals, C_PILL_BG, tight=tight)
 
@@ -2505,11 +2807,13 @@ def render_statusline(
     hw_override: dict[str, Any] | None = None,
     theme: str | None = None,
     caps: str | None = None,
+    battery: str | None = None,
     auto_sync_tmux: bool = False,
     honor_explicit: bool = False,
 ) -> str:
-    """Render the calm, scannable 3-line cockpit HUD (left anchors, clean middle metadata, right gauge pills)."""
+    """Render the calm, scannable 3-line cockpit HUD (left compound pills, right gauge pills)."""
     resolved_theme = apply_theme(theme, caps=caps, honor_explicit=honor_explicit)
+    bat_mode = resolve_battery_mode(battery, honor_explicit=honor_explicit)
     if auto_sync_tmux:
         sync_tmux_theme(resolved_theme, CAPS_NAME, force=False)
         _record_agent_state(str(data.get("agent_state") or "idle"), now if now is not None else time.time())
@@ -2693,7 +2997,7 @@ def render_statusline(
         line2 = frame_hud_line(left2_s, right2_s, rail2_end_l, rail2_end_r, frame_w)
         return f"{line1}\n{line2}\n"
 
-    line3 = render_local_line(hw, frame_w, state, now, min_head_w=head_w)
+    line3 = render_local_line(hw, frame_w, state, now, min_head_w=head_w, battery_mode=bat_mode)
     return f"{line1}\n{line2}\n{line3}\n"
 
 
@@ -2780,6 +3084,17 @@ def _set_caps(style: str, quiet: bool = False) -> None:
         sys.stdout.write(render_statusline(_sample_payload(160, "working"), theme=theme, caps=key, honor_explicit=True))
 
 
+def _set_battery_mode(mode: str, quiet: bool = False) -> None:
+    key = mode.strip().lower()
+    if key not in BATTERY_MODES:
+        sys.stderr.write(f"Unknown battery mode '{mode}'. Available modes: auto, on, off\n")
+        sys.exit(2)
+    _update_settings_cli_flag("--battery", key)
+    _save_prefs({"battery": key})
+    if not quiet:
+        sys.stdout.write(f"Battery display mode set to '{key}'.\n")
+
+
 def _run_demo(theme: str | None = None, caps: str | None = None) -> None:
     """Interactive live terminal preview cycling through states (run with --demo)."""
     states = ("working", "thinking", "tool_use", "reviewing", "idle")
@@ -2810,6 +3125,7 @@ def main() -> None:
     args = sys.argv[1:]
     theme_arg: str | None = None
     caps_arg: str | None = None
+    battery_arg: str | None = None
     quiet = "--quiet" in args
 
     if "--theme" in args:
@@ -2821,6 +3137,11 @@ def main() -> None:
         idx = args.index("--caps")
         if idx + 1 < len(args):
             caps_arg = args[idx + 1]
+
+    if "--battery" in args:
+        idx = args.index("--battery")
+        if idx + 1 < len(args):
+            battery_arg = args[idx + 1]
 
     if "--themes" in args or "--list-themes" in args:
         _print_themes(caps=caps_arg)
@@ -2854,6 +3175,14 @@ def main() -> None:
         _set_caps(args[idx + 1], quiet=quiet)
         return
 
+    if "--set-battery" in args:
+        idx = args.index("--set-battery")
+        if idx + 1 >= len(args):
+            sys.stderr.write(f"Usage: {sys.argv[0]} --set-battery <auto|on|off>\n")
+            sys.exit(2)
+        _set_battery_mode(args[idx + 1], quiet=quiet)
+        return
+
     if "--demo" in args:
         _run_demo(theme=theme_arg, caps=caps_arg)
         return
@@ -2864,7 +3193,15 @@ def main() -> None:
     except json.JSONDecodeError:
         data = {}
 
-    sys.stdout.write(render_statusline(data, theme=theme_arg, caps=caps_arg, auto_sync_tmux=True))
+    sys.stdout.write(
+        render_statusline(
+            data,
+            theme=theme_arg,
+            caps=caps_arg,
+            battery=battery_arg,
+            auto_sync_tmux=True,
+        )
+    )
 
 
 if __name__ == "__main__":

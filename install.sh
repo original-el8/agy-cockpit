@@ -8,6 +8,7 @@ INSTALL_TMUX=1
 USE_SYMLINK=0
 THEME=""
 CAPS=""
+BATTERY=""
 
 usage() {
   cat <<'EOF'
@@ -17,13 +18,14 @@ Install the Antigravity CLI statusline and synchronized tmux configuration.
 Existing target files are backed up with a timestamp before replacement.
 
 Options:
-  --statusline-only      Install statusline.py only
-  --tmux-only            Install ~/.tmux.conf only
-  --symlink              Symlink files from this checkout instead of copying
-  --theme <name>         Set initial theme (amber, midnight, obsidian, tokyo,
-                         synthwave, jade, nord, catppuccin)
-  --caps <round|block>   Set pill endcap style (default: round)
-  -h, --help             Show this help message
+  --statusline-only       Install statusline.py only
+  --tmux-only             Install ~/.tmux.conf only
+  --symlink               Symlink files from this checkout instead of copying
+  --theme <name>          Set initial theme (amber, midnight, obsidian, tokyo,
+                          synthwave, jade, nord, catppuccin)
+  --caps <round|block>    Set pill endcap style (default: round)
+  --battery <auto|on|off> Set laptop battery display mode (default: auto)
+  -h, --help              Show this help message
 EOF
 }
 
@@ -38,6 +40,10 @@ while [ $# -gt 0 ]; do
       ;;
     --caps)
       CAPS="${2:?--caps requires a value}"
+      shift
+      ;;
+    --battery)
+      BATTERY="${2:?--battery requires a value}"
       shift
       ;;
     -h|--help)
@@ -87,6 +93,10 @@ if [ "$INSTALL_SL" -eq 1 ]; then
   if [ -n "$CAPS" ]; then
     "$SL_DST" --set-caps "$CAPS" --quiet
     echo "Set pill cap style: $CAPS"
+  fi
+  if [ -n "$BATTERY" ]; then
+    "$SL_DST" --set-battery "$BATTERY" --quiet
+    echo "Set battery mode: $BATTERY"
   fi
 fi
 
