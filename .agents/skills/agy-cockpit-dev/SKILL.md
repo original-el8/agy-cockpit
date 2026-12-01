@@ -22,9 +22,10 @@ description: >-
 | `src/widgets/silicon.rs` | Line 3: Host vitals (`cpu`, `ram`, `power`, inline `battery`), unified NVIDIA GPU pill, right-aligned laptop battery gauge pill, responsive width profiles |
 | `src/hw.rs` | Linux `/proc` + `/sys/class/hwmon` + `/sys/class/power_supply/BAT*`, macOS `sysctl` + `vm_stat` + `pmset`, `dlopen` NVML GPU query, 0.75s file cache |
 | `src/state.rs` | Config/prefs paths, `settings.json` CLI flag sync, mtime precedence, per-pane agent state, `@agy_busy` window option, `--tmux-activity` 1s ticker |
+| `src/session_store.rs` | Native tmux session persistence (`--save-sessions`, `--restore-sessions`, 5-minute silent auto-save to `tmux_sessions.json`) |
 | `src/theme.rs` | 9 monochrome-surface themes, `CapStyle`, `BatteryMode`, gradients, pills/split-pills, `sync_tmux_theme()` |
 | `src/json.rs` | Self-contained RFC 8259 JSON parser and serializer |
-| `tmux.conf` | Top pill bar, trackpad/OSC 52 copy bindings, `Prefix + T` theme menu, `Prefix + g` `corona` popup |
+| `tmux.conf` | Top pill bar, `Alt` pane/window navigation (`Alt+Arrows`/`hjkl`, `Alt+0..9`), `Prefix+Space` scratchpad popup, `Prefix+Ctrl-s/r` session persistence, `Prefix+T` theme menu, `Prefix+g` `corona` popup |
 | `install.sh` | POSIX `sh` installer supporting `curl | sh` prebuilt release downloads (SHA-256 verified) and local source builds |
 
 ## Design Invariants (Always Preserve)

@@ -2,6 +2,7 @@
 
 mod hw;
 mod json;
+mod session_store;
 mod state;
 mod theme;
 mod widgets;
@@ -65,6 +66,8 @@ OPTIONS:
   --demo                         Watch animated agent state cycle in the terminal
   --tmux-activity [PANE_ID]      Render live 1s tmux top-bar activity pill for focused pane
   --sync-tmux                    Push active theme/caps to running tmux server
+  --save-sessions                Save all tmux sessions, layouts, and pane paths to disk
+  --restore-sessions             Restore saved tmux sessions, layouts, and pane paths
   --quiet                        Suppress preview output on --set-* commands
   -h, --help                     Show this help message",
         env!("CARGO_PKG_VERSION")
@@ -301,6 +304,41 @@ fn main() {
             .unwrap_or("");
         let now = now_override.unwrap_or_else(epoch_secs);
         print!("{}", render_tmux_activity_pill(pane, now));
+        session_store::maybe_autosave_sessions();
+        return;
+    }
+
+    if args.iter().any(|a| a == "--save-sessions") {
+        match session_store::save_sessions(true) {
+            Ok((sc, wc)) => {
+                if !quiet {
+                    println!("Saved {sc} tmux session(s) / {wc} window(s).");
+                }
+            }
+            Err(e) => {
+                if !quiet {
+                    eprintln!("agy-cockpit --save-sessions: {e}");
+                }
+                process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if args.iter().any(|a| a == "--restore-sessions") {
+        match session_store::restore_sessions(true) {
+            Ok((sc, wc)) => {
+                if !quiet {
+                    println!("Restored {sc} tmux session(s) / {wc} window(s).");
+                }
+            }
+            Err(e) => {
+                if !quiet {
+                    eprintln!("agy-cockpit --restore-sessions: {e}");
+                }
+                process::exit(1);
+            }
+        }
         return;
     }
 
