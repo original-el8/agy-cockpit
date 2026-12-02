@@ -872,6 +872,7 @@ pub fn sync_tmux_theme(
     let secondary = rgb_hex(theme.slot(sec_s));
     let copy_col = rgb_hex(theme.slot(copy_s));
     let sync_col = rgb_hex(theme.coral);
+    let amber = rgb_hex(theme.amber);
     let home_dir = env::var("HOME").unwrap_or_else(|_| "/".into());
 
     let status_left = format!(
@@ -911,6 +912,7 @@ pub fn sync_tmux_theme(
 
     let status_right = format!(
         "#({bin_cmd} --tmux-activity #{{pane_id}})\
+#[range=user|corona]#[fg={pill}]#[bg=default]{cap_l}#[fg={amber}]#[bg={pill}] 🔆 #[fg={pill}]#[bg=default]{cap_r}#[range=right] \
 #[fg={pill}]#[bg=default]{cap_l}#[fg={primary}]#[bg={pill}]#[bold] ⬡ #[fg={secondary}]#h #[nobold]#[fg={pill}]#[bg=default]{cap_r} \
 #[fg={hero}]#[bg=default]{cap_l}#[fg={muted}]#[bg={hero}] %a #[fg={text}]#[bold]%H:%M #[nobold]#[fg={hero}]#[bg=default]{cap_r}"
     );
