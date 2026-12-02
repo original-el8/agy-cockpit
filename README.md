@@ -19,7 +19,7 @@ A standalone Rust 24-bit TrueColor pill-deck statusline for Antigravity CLI (`ag
   - Trackpad/mouse quality-of-life bindings: smooth 2-line scrollback scrolling, Option/Alt + scroll force-scrollback inside TUIs, non-jumping OSC 52 drag-to-copy, clickable window pills, top-bar scroll window cycling, session-pill tree picker, and double-click empty bar for a new window.
   - Fast navigation & scratchpad: prefix-less smart `Alt + Arrows` / `Alt + h/j/k/l` navigation (moves between panes when split and cycles windows at the edge), 1-indexed windows with `Alt + 1..9` direct jump (`Alt + 0` for window 10), repeatable `Prefix + H/J/K/L` pane resizing, and a toggleable floating persistent scratchpad terminal (`Prefix + Space`).
   - Native session persistence across reboots: automatic 5-minute background snapshots plus manual `Prefix + Ctrl-s` (save) and `Prefix + Ctrl-r` (restore) built directly into `agy-cockpit` (`--save-sessions` / `--restore-sessions`, zero external tmux plugins required).
-  - Interactive theme switcher (`Prefix + T`) updating both `tmux` and `agy` simultaneously, plus a clickable `🔆` top-bar hot button and `Prefix + g` floating popup binding for [corona](https://github.com/original-el8/corona).
+  - Interactive theme switcher (`Prefix + T`) updating both `tmux` and `agy` simultaneously, plus a clickable `🔥` top-bar hot button and `Prefix + g` floating popup binding for [corona](https://github.com/original-el8/corona).
 
 ## Themes
 
